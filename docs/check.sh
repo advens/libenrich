@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Advens.
+# SPDX-License-Identifier: Apache-2.0
 # Run the worked example in docs/manual.md. Exit non-zero if a lookup
 # does not come back as the layer that example file claims.
 set -eu
