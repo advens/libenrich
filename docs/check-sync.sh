@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Advens.
+# SPDX-License-Identifier: Apache-2.0
 # Offline checks for enrich sync. docs/sync-misp-standin.c stands in for MISP.
 set -eu
 cd "$(dirname "$0")/.."

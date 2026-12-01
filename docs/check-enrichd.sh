@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 Advens.
+# SPDX-License-Identifier: Apache-2.0
 # Start enrichd on the API test database and check what each kind of key
 # sees, the input bounds, the MISP search, and a reload. Needs curl and
 # python3. Usage: sh docs/check-enrichd.sh [build dir]

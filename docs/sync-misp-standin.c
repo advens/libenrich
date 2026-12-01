@@ -15,6 +15,9 @@
  * The default is the snapshot. "withdrawn" is the same MISP after
  * 203.0.113.201 was deleted: that row comes back deleted, published an
  * hour before T0. "fail-page" answers 500 from page 2 on.
+ *
+ * Copyright 2026 Advens.
+ * SPDX-License-Identifier: Apache-2.0
  */
 #define _POSIX_C_SOURCE 200809L
 
