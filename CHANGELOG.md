@@ -10,6 +10,12 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-03
+
+PATCH: the builder refuses threat indicators that name no host. The C
+ABI, the SONAME (`libenrich.so.1`) and the on-disk formats are
+unchanged.
+
 ### Fixed
 
 - The builder no longer stores a threat indicator that starts with a
@@ -398,7 +404,15 @@ PATCH: each MISP page is folded and released. The C ABI, the SONAME
 - `enrich` builds a `.thrt` from a JSON config and can fetch GeoIP,
   MISP, and plain files. It does not distribute files to edges.
 
-[Unreleased]: https://github.com/advens/libenrich/compare/1.0.4...HEAD
+[Unreleased]: https://github.com/advens/libenrich/compare/1.3.1...HEAD
+[1.3.1]: https://github.com/advens/libenrich/releases/tag/1.3.1
+[1.3.0]: https://github.com/advens/libenrich/releases/tag/1.3.0
+[1.2.0]: https://github.com/advens/libenrich/releases/tag/1.2.0
+[1.1.4]: https://github.com/advens/libenrich/releases/tag/1.1.4
+[1.1.3]: https://github.com/advens/libenrich/releases/tag/1.1.3
+[1.1.2]: https://github.com/advens/libenrich/releases/tag/1.1.2
+[1.1.1]: https://github.com/advens/libenrich/releases/tag/1.1.1
+[1.1.0]: https://github.com/advens/libenrich/releases/tag/1.1.0
 [1.0.4]: https://github.com/advens/libenrich/releases/tag/1.0.4
 [1.0.3]: https://github.com/advens/libenrich/releases/tag/1.0.3
 [1.0.2]: https://github.com/advens/libenrich/releases/tag/1.0.2
