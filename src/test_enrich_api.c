@@ -334,6 +334,14 @@ static void test_policy(void) {
     CHECK(lookup(s, 0, "evil.example.", &res) == 0);
     CHECK(enrich_lookup(s, 0, "evil.example-and-more", 12, &res) == 1);
 
+    /* A URL indicator without a host is not stored; one with a host is.
+     * Tags keep a path value. */
+    CHECK(lookup(s, 0, "/", &res) == 0);
+    CHECK(lookup(s, 0, "/?1/", &res) == 0);
+    CHECK(lookup(s, 0, "http://c2.example/gate.php", &res) == 1 && has_text(res.labels, res.labels_len, "campaign-z"));
+    CHECK(lookup(s, 0, "//cdn.example/x.js", &res) == 1);
+    CHECK(lookup(s, 0, "/srv/share", &res) == 1 && res.type_mask == THRT_TYPE_TAGS);
+
     /* Overlay. */
     CHECK(lookup(s, 0, "wl.example", &res) == 1);
     CHECK(res.flags == (ENRICH_R_OVERLAY | ENRICH_R_SUPPRESSED) && res.type_mask == 0);

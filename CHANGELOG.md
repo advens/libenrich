@@ -10,6 +10,16 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+### Fixed
+
+- The builder no longer stores a threat indicator that starts with a
+  single slash, such as a MISP `url` attribute of `/` or `/?1/`. It
+  names a path and no host, so it matched every request for that path:
+  `/` matched every home page request in a web access log. A fold drops
+  such keys from the database it loads, and the build summary counts
+  them under "No host" (`-v` lists them). `//host/path` and values in
+  the tags layer are kept.
+
 ## [1.3.0] - 2026-11-25
 
 MINOR: string batches read memory in parallel, and the `.prev` entry

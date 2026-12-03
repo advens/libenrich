@@ -308,7 +308,7 @@ static struct {
     size_t ipv4_count; size_t ipv6_count; size_t domain_count;
     size_t email_count; size_t hash_count; size_t skipped_count;
     size_t deleted_count; size_t added_count; size_t tags_count;
-    size_t rejected_cidr_count;
+    size_t rejected_cidr_count; size_t rejected_hostless_count;
 } stats = {0};
 
 static thrt_ip_accel_t ip_accel_db[THRT_IP_ACCEL_SLOTS];
@@ -493,7 +493,7 @@ static uint32_t add_meta_v4(uint8_t confidence, uint8_t type_mask, uint8_t tlp_m
 static uint32_t add_meta_raw(uint8_t confidence, uint8_t confidence_r, uint8_t type_mask,
                              uint8_t tlp_mask, uint16_t category_mask, uint64_t feed_mask,
                              const char *tags_json, const char *labels_json);
-static void add_ioc(const char* value, const char* type, uint32_t meta_idx);
+static int add_ioc(const char* value, const char* type, uint32_t meta_idx);
 
 /* ============================================================================
  * ADD METADATA (V4)
@@ -852,7 +852,27 @@ static int find_feed_idx(const char *name) {
 /* ============================================================================
  * ADD IOC (unified for all types)
  * ============================================================================ */
-static void add_ioc(const char* value, const char* type, uint32_t meta_idx) {
+
+/* A threat indicator that starts with one slash names a path and no host,
+ * such as "/" or "/?1/". A lookup compares whole strings, and a web access
+ * log holds the request path alone, so such a key matches every client that
+ * asks the same path of any server: "/" matches every home page request.
+ * "//host/path" names a host and is kept. Tags are inventory, not threat
+ * intelligence, and keep any value. */
+static int ioc_is_hostless(const char *value) {
+    if (value == NULL || value[0] != '/') return 0;
+    return !(value[1] == '/' && value[2] != '\0' && value[2] != '/');
+}
+
+static void note_hostless(const char *value) {
+    stats.rejected_hostless_count++;
+    if (g_verbose)
+        fprintf(stderr, "  [reject] no host, not indexed: %s\n", value);
+}
+
+/* Returns 0 when the value is refused, 1 otherwise. A duplicate counts as
+ * stored: it merges into the entry already present. */
+static int add_ioc(const char* value, const char* type, uint32_t meta_idx) {
     parsed_ip_t ip;
 
     /* Address indicators (bare IP or CIDR) become an [ip_start, ip_end] range;
@@ -872,13 +892,13 @@ static void add_ioc(const char* value, const char* type, uint32_t meta_idx) {
             id.v4_start = ip.v4_start;
             id.v4_end = ip.v4_end;
             key = ioc_key_ipv4(ip.v4_start, ip.v4_end);
-            if (!ioc_dedup_pre_add(key, &id, meta_idx)) return;
+            if (!ioc_dedup_pre_add(key, &id, meta_idx)) return 1;
             ensure_capacity();
             idx = (uint32_t)ip_db.count;
             ip_db.items[ip_db.count++] = (builder_ip_t){ ip.v4_start, ip.v4_end, meta_idx };
             ioc_dedup_commit(key, IOC_KIND_IPV4, idx);
             stats.ipv4_count++;
-            return;
+            return 1;
         }
         {
             delete_entry_t id = {0};
@@ -886,7 +906,7 @@ static void add_ioc(const char* value, const char* type, uint32_t meta_idx) {
             memcpy(id.v6_start, ip.v6_start, 16);
             memcpy(id.v6_end, ip.v6_end, 16);
             key = ioc_key_ipv6(ip.v6_start, ip.v6_end);
-            if (!ioc_dedup_pre_add(key, &id, meta_idx)) return;
+            if (!ioc_dedup_pre_add(key, &id, meta_idx)) return 1;
         }
         ensure_capacity();
         idx = (uint32_t)ip6_db.count;
@@ -897,7 +917,12 @@ static void add_ioc(const char* value, const char* type, uint32_t meta_idx) {
         ip6_db.count++;
         ioc_dedup_commit(key, IOC_KIND_IPV6, idx);
         stats.ipv6_count++;
-        return;
+        return 1;
+    }
+
+    if (g_current_layer != LAYER_TAGS && ioc_is_hostless(value)) {
+        note_hostless(value);
+        return 0;
     }
 
     /* A slash-bearing value that did not parse as a network is a URL path or a
@@ -918,7 +943,7 @@ static void add_ioc(const char* value, const char* type, uint32_t meta_idx) {
         delete_entry_t id = {0};
         id.kind = DEL_KIND_STR;
         id.str = (char *)value;
-        if (!ioc_dedup_pre_add(key, &id, meta_idx)) return;
+        if (!ioc_dedup_pre_add(key, &id, meta_idx)) return 1;
         ensure_capacity();
         len = strlen(value);
         offset = str_pool.len;
@@ -934,6 +959,7 @@ static void add_ioc(const char* value, const char* type, uint32_t meta_idx) {
         else if (len >= 32 && strspn(value, "0123456789abcdefABCDEF") == len) stats.hash_count++;
         else stats.domain_count++;
     }
+    return 1;
 }
 
 /* ============================================================================
@@ -972,7 +998,7 @@ static void emit_normalized_ioc_v4(normalized_ioc_v4_t *ioc) {
         ioc->tags_json
     );
 
-    add_ioc(ioc->value, ioc->type, meta_idx);
+    if (!add_ioc(ioc->value, ioc->type, meta_idx)) return;
 
     if (g_current_layer == LAYER_TAGS) stats.tags_count++;
     else stats.added_count++;
@@ -1693,8 +1719,7 @@ static const char *parse_cti_entry(const char *p, const char *end,
 
     meta_idx = add_meta_v4(confidence, type_mask, tlp_mask,
                                      category_mask, feed_mask, tags);
-    add_ioc(ioc_value, type_str, meta_idx);
-    stats.added_count++;
+    if (add_ioc(ioc_value, type_str, meta_idx)) stats.added_count++;
 
     return p;
 }
@@ -3149,6 +3174,13 @@ static void load_existing_thrt(const char *filename) {
         if (ht[i].meta_idx == 0xFFFFFFFF) continue; /* Empty slot */
 
         str_val = str_base + ht[i].string_offset;
+        /* The database being folded may hold a path-only key. It is dropped
+         * here, so the fold writes a database without it. */
+        if (ht[i].meta_idx < hdr->metadata_count &&
+            (meta[ht[i].meta_idx].type_mask & THRT_TYPE_TAGS) == 0 && ioc_is_hostless(str_val)) {
+            note_hostless(str_val);
+            continue;
+        }
         len = strlen(str_val);
 
         ensure_capacity();
@@ -3476,6 +3508,9 @@ static void write_thrt(const char *filename) {
         if (stats.rejected_cidr_count > 0)
             printf("   Not a network  : %s%zu%s (indexed as strings; -v lists them)\n", COL_RED,
                    stats.rejected_cidr_count, COL_RESET);
+        if (stats.rejected_hostless_count > 0)
+            printf("   No host        : %s%zu%s (not indexed; -v lists them)\n", COL_RED,
+                   stats.rejected_hostless_count, COL_RESET);
 
         printf("\n%s Feeds:\n", ICON_INFO);
         for (size_t i = 0; i < feed_db.count && i < 10; i++) {

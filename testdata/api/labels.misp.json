@@ -1,4 +1,8 @@
 {"response":{"Attribute":[
  {"id":"1","type":"ip-dst","category":"Network activity","to_ids":true,"value":"198.51.100.10","Tag":[{"name":"tlp:green"}],"Event":{"info":"campaign-x","threat_level_id":"2"}},
- {"id":"2","type":"ip-dst","category":"Network activity","to_ids":true,"value":"10.1.2.3","Tag":[{"name":"tlp:green"}],"Event":{"info":"campaign-y","threat_level_id":"2"}}
+ {"id":"2","type":"ip-dst","category":"Network activity","to_ids":true,"value":"10.1.2.3","Tag":[{"name":"tlp:green"}],"Event":{"info":"campaign-y","threat_level_id":"2"}},
+ {"id":"3","type":"url","category":"Network activity","to_ids":true,"value":"/","Event":{"info":"campaign-z","threat_level_id":"1"}},
+ {"id":"4","type":"url","category":"Network activity","to_ids":true,"value":"/?1/","Event":{"info":"campaign-z","threat_level_id":"1"}},
+ {"id":"5","type":"url","category":"Network activity","to_ids":true,"value":"http://c2.example/gate.php","Event":{"info":"campaign-z","threat_level_id":"1"}},
+ {"id":"6","type":"url","category":"Network activity","to_ids":true,"value":"//cdn.example/x.js","Event":{"info":"campaign-z","threat_level_id":"1"}}
 ]}}
