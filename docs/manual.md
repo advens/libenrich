@@ -931,8 +931,8 @@ needs curl and python3).
 Releases are `MAJOR.MINOR.PATCH`. The shared library's SONAME is
 `libenrich.so.<MAJOR>`. Within one major version:
 
-- The C API only grows. A program built against an earlier 1.x
-  release runs against a later one. `enrich_options_t` starts with
+- The C API only grows. A program built against an earlier release
+  runs against a later one. `enrich_options_t` starts with
   its own size, so a release can append fields to it, and
   `enrich_result_t` keeps five reserved bytes and a reserved word.
 - The `.thrt`, `.ovly` and `.prev` layouts do not change.

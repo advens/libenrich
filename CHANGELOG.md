@@ -10,10 +10,14 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-07
+
 FORMAT: `.thrt` version 6 and overlay version 3. Earlier files are
 refused; `enrich build` writes them again from the feeds. The first
 build after the upgrade is a full one: a fold refuses a version 5
-database.
+database. The SONAME moves to `libenrich.so.2` with the formats. The
+C API only grows: a program built against 1.x builds against 2.0.0
+unchanged, and is relinked for the new SONAME.
 
 ### Changed
 
@@ -440,7 +444,8 @@ PATCH: each MISP page is folded and released. The C ABI, the SONAME
 - `enrich` builds a `.thrt` from a JSON config and can fetch GeoIP,
   MISP, and plain files. It does not distribute files to edges.
 
-[Unreleased]: https://github.com/advens/libenrich/compare/1.3.1...HEAD
+[Unreleased]: https://github.com/advens/libenrich/compare/2.0.0...HEAD
+[2.0.0]: https://github.com/advens/libenrich/releases/tag/2.0.0
 [1.3.1]: https://github.com/advens/libenrich/releases/tag/1.3.1
 [1.3.0]: https://github.com/advens/libenrich/releases/tag/1.3.0
 [1.2.0]: https://github.com/advens/libenrich/releases/tag/1.2.0
