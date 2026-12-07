@@ -118,6 +118,7 @@ jobs:
           mkdir -p fuzz-out/seed-ovly && cp build/api/site.ovly fuzz-out/seed-ovly/
           SEEDS=fuzz-out/seed-ovly FUZZ_TARGET=ovly run ovly build/fuzz_enrich
           SEEDS="" FUZZ_TARGET=prev run prev build/fuzz_enrich
+          SEEDS=testdata/fuzz/key FUZZ_TARGET=key run key build/fuzz_enrich
           SEEDS=testdata/fuzz/enrichd FUZZ_THRT=build/api/threat.thrt FUZZ_OVERLAY=build/api/site.ovly \
             run enrichd build/fuzz_enrichd
       - name: keep crashing inputs
