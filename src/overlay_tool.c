@@ -6,7 +6,11 @@
  *   overlay_tool write  <out.ovly> [entries.json]
  *
  * write reads a JSON object with an "entries" array. Each entry needs "ioc"
- * (or "ioc_value") and "action" (ADD / WHITELIST / TAG, or + / - / T).
+ * (or "ioc_value") and "action" (ADD / WHITELIST / TAG, or + / - / T). An
+ * optional "type" (domain, hostname, url, email, hash, ...) says what the
+ * ioc is; without it the value's shape decides, as a lookup does. The
+ * entry is stored under the typed key a lookup builds (thrt_key.h), so
+ * "*.example.com" or type "domain" covers every subdomain.
  * If the JSON path is omitted, write looks for allow.json next to the output
  * file (the lab layout).
  *
@@ -30,6 +34,7 @@
  */
 
 #include "thrt_overlay.h"
+#include "thrt_key.h"
 #include "thrt_format.h"
 
 #include <json.h>
@@ -278,6 +283,7 @@ static int cmd_write(const char *out_path, const char *json_path) {
         const char *ioc = NULL;
         const char *act = NULL;
         const char *cat = NULL;
+        char keybuf[THRT_KEY_CAP(OVERLAY_VALUE_MAX) + 1];
         size_t ioc_len;
         uint8_t action;
         uint32_t slot = 0;
@@ -301,6 +307,17 @@ static int cmd_write(const char *out_path, const char *json_path) {
         if (ioc_len > OVERLAY_VALUE_MAX) {
             fprintf(stderr, "%s: entry %u ioc longer than %d bytes\n", src, i, OVERLAY_VALUE_MAX);
             goto out;
+        }
+        {
+            const char *type = NULL;
+            if (json_object_object_get_ex(item, "type", &jv)) type = json_object_get_string(jv);
+            ioc_len = thrt_key_entry(type, ioc, ioc_len, keybuf, sizeof keybuf);
+            if (ioc_len == 0) {
+                fprintf(stderr, "%s: entry %u ioc is not a valid %s\n", src, i, type ? type : "indicator");
+                goto out;
+            }
+            keybuf[ioc_len] = '\0';
+            ioc = keybuf;
         }
         ents[i].ioc_hash = thrt_hash(ioc);
         dup = find_dup(slots, mask, ents, &pool, ents[i].ioc_hash, ioc, ioc_len, &slot);
@@ -411,7 +428,7 @@ out:
 static const char *load_reason(int why) {
     switch (why) {
         case THRT_OVERLAY_ERR_VERSION:
-            return "not a version 2 overlay, rebuild it";
+            return "not a version 3 overlay, rebuild it";
         case THRT_OVERLAY_ERR_CHECKSUM:
             return "CRC32C mismatch";
         case THRT_OVERLAY_ERR_FORMAT:
@@ -424,6 +441,7 @@ static const char *load_reason(int why) {
 }
 
 static int cmd_lookup(const char *path, const char *ioc) {
+    char key[THRT_KEY_CAP(OVERLAY_VALUE_MAX) + 1];
     thrt_overlay_t *ovl;
     uint64_t h;
     int why = 0;
@@ -434,8 +452,18 @@ static int cmd_lookup(const char *path, const char *ioc) {
         fprintf(stderr, "failed to load overlay %s: %s\n", path, load_reason(why));
         return 1;
     }
-    h = thrt_hash(ioc);
-    e = thrt_overlay_find(ovl, h, ioc, strlen(ioc));
+    {
+        size_t n = thrt_key_entry(NULL, ioc, strlen(ioc), key, sizeof key - 1);
+        if (n == 0) {
+            printf("MISS  ioc=%s  (not a valid indicator)\n", ioc);
+            thrt_overlay_free(ovl);
+            return 0;
+        }
+        key[n] = '\0';
+        ioc = key;
+        h = thrt_hash(ioc);
+        e = thrt_overlay_find(ovl, h, ioc, n);
+    }
     if (e == NULL) {
         printf("MISS  ioc=%s  hash=0x%llx\n", ioc, (unsigned long long)h);
         thrt_overlay_free(ovl);

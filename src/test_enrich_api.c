@@ -331,7 +331,22 @@ static void test_policy(void) {
     CHECK(lookup(s, 0, "evil.example", &res) == 1 && res.kind == ENRICH_KIND_STRING);
     CHECK(res.confidence == 70 && res.tlp_mask == THRT_TLP_AMBER && res.category_mask == THRT_CAT_MALWARE);
     CHECK(lookup(s, 0, "evil.exampl", &res) == 0);
-    CHECK(lookup(s, 0, "evil.example.", &res) == 0);
+    /* A host is read in its canonical form: case and one trailing dot do
+     * not matter. */
+    CHECK(lookup(s, 0, "evil.example.", &res) == 1 && res.confidence == 70);
+    CHECK(lookup(s, 0, "EVIL.Example", &res) == 1 && res.match_kind == ENRICH_M_DOMAIN);
+    CHECK(res.key_type == ENRICH_TYPE_HOST);
+
+    /* A domain indicator covers its subdomains, and a URL is matched
+     * through its host when the URL itself is not listed. */
+    CHECK(lookup(s, 0, "a.b.evil.example", &res) == 1 && res.match_kind == ENRICH_M_PARENT);
+    CHECK(lookup(s, 0, "notevil.example", &res) == 0);
+    CHECK(lookup(s, 0, "http://Sub.Evil.Example/x?y=1", &res) == 1 &&
+          res.match_kind == (ENRICH_M_PARENT | ENRICH_M_VIA_URL) && res.key_type == ENRICH_TYPE_URL);
+    CHECK(enrich_lookup_as(s, 0, ENRICH_TYPE_URL, "evil.example", 12, &res) == 1 &&
+          res.match_kind == (ENRICH_M_DOMAIN | ENRICH_M_VIA_URL));
+    CHECK(enrich_lookup_as(s, 0, ENRICH_TYPE_IP, "evil.example", 12, &res) == 0 && res.key_type == 0);
+    CHECK(enrich_lookup_as(s, 0, 'q', "evil.example", 12, &res) == ENRICH_EINVAL);
     CHECK(enrich_lookup(s, 0, "evil.example-and-more", 12, &res) == 1);
 
     /* A URL indicator without a host is not stored; one with a host is.
@@ -340,6 +355,12 @@ static void test_policy(void) {
     CHECK(lookup(s, 0, "/?1/", &res) == 0);
     CHECK(lookup(s, 0, "http://c2.example/gate.php", &res) == 1 && has_text(res.labels, res.labels_len, "campaign-z"));
     CHECK(lookup(s, 0, "//cdn.example/x.js", &res) == 1);
+    /* One URL, written as a log or another feed writes it. */
+    CHECK(lookup(s, 0, "https://C2.Example:443/gate.php#top", &res) == 1 && res.match_kind == ENRICH_M_EXACT);
+    CHECK(lookup(s, 0, "c2.example/gate.php", &res) == 1 && res.match_kind == ENRICH_M_EXACT);
+    CHECK(lookup(s, 0, "http://c2.example/a/../gate.php", &res) == 1);
+    CHECK(lookup(s, 0, "http://c2.example/gate.php?x=1", &res) == 0);
+    CHECK(lookup(s, 0, "http://c2.example/other", &res) == 0);
     CHECK(lookup(s, 0, "/srv/share", &res) == 1 && res.type_mask == THRT_TYPE_TAGS);
 
     /* Overlay. */
