@@ -1873,12 +1873,17 @@ static void process_cti_json(const char *filename) {
  * MISP attribute type -> IOC type mapping:
  *   ip-src, ip-dst                    -> "ip"
  *   ip-src|port, ip-dst|port          -> "ip" (port stripped)
- *   domain, hostname                  -> "domain"
+ *   domain                            -> "domain"
+ *   hostname, hostname|port           -> "hostname" (port stripped)
  *   domain|ip                         -> both "domain" and "ip"
- *   md5, sha1, sha256                 -> hash type
- *   filename|md5, filename|sha1, etc  -> hash (filename stripped)
+ *   md5, sha1, sha224, sha256,
+ *   sha384, sha512                    -> hash type
+ *   filename|<hash>                   -> hash (filename stripped)
+ *   imphash, ja3-fingerprint-md5      -> "imphash", "ja3"
  *   url                               -> "url"
- *   email-src, email-dst              -> "email"
+ *   email, email-src, email-dst,
+ *   email-reply-to, whois-registrant-email,
+ *   dns-soa-email                     -> "email"
  *
  * Only attributes with to_ids=true are imported (MISP IDS convention).
  * TLP: attribute-level Tag overrides event-level Tag.
@@ -1909,7 +1914,9 @@ static const char *misp_type_to_ioc_type(const char *misp_type) {
     if (strcmp(misp_type, "imphash") == 0) return "imphash";
     if (strcmp(misp_type, "ja3-fingerprint-md5") == 0) return "ja3";
     if (strcmp(misp_type, "url") == 0) return "url";
-    if (strcmp(misp_type, "email-src") == 0 || strcmp(misp_type, "email-dst") == 0)
+    if (strcmp(misp_type, "email") == 0 || strcmp(misp_type, "email-src") == 0 ||
+        strcmp(misp_type, "email-dst") == 0 || strcmp(misp_type, "email-reply-to") == 0 ||
+        strcmp(misp_type, "whois-registrant-email") == 0 || strcmp(misp_type, "dns-soa-email") == 0)
         return "email";
 
     return NULL;

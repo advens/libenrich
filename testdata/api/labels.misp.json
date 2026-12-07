@@ -4,5 +4,9 @@
  {"id":"3","type":"url","category":"Network activity","to_ids":true,"value":"/","Event":{"info":"campaign-z","threat_level_id":"1"}},
  {"id":"4","type":"url","category":"Network activity","to_ids":true,"value":"/?1/","Event":{"info":"campaign-z","threat_level_id":"1"}},
  {"id":"5","type":"url","category":"Network activity","to_ids":true,"value":"http://c2.example/gate.php","Event":{"info":"campaign-z","threat_level_id":"1"}},
- {"id":"6","type":"url","category":"Network activity","to_ids":true,"value":"//cdn.example/x.js","Event":{"info":"campaign-z","threat_level_id":"1"}}
+ {"id":"6","type":"url","category":"Network activity","to_ids":true,"value":"//cdn.example/x.js","Event":{"info":"campaign-z","threat_level_id":"1"}},
+ {"id":"7","type":"email","category":"Payload delivery","to_ids":true,"value":"Phish@Mail.Example","Event":{"info":"campaign-m","threat_level_id":"2"}},
+ {"id":"8","type":"email-reply-to","category":"Payload delivery","to_ids":true,"value":"reply@mail.example","Event":{"info":"campaign-m","threat_level_id":"2"}},
+ {"id":"9","type":"whois-registrant-email","category":"Attribution","to_ids":true,"value":"reg@whois.example","Event":{"info":"campaign-m","threat_level_id":"2"}},
+ {"id":"10","type":"dns-soa-email","category":"Attribution","to_ids":true,"value":"hostmaster@soa.example","Event":{"info":"campaign-m","threat_level_id":"2"}}
 ]}}
