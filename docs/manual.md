@@ -124,12 +124,14 @@ attribute is in the body and `to_ids` is true, it becomes a row.
 |---|---|
 | `ip-src`, `ip-dst` | `ip` |
 | `ip-src\|port`, `ip-dst\|port` | `ip`, text before the pipe |
-| `domain`, `hostname` | `domain` |
+| `domain` | `domain` |
+| `hostname`, `hostname\|port` | `hostname`, text before the pipe |
 | `domain\|ip` | one `domain` row and one `ip` row |
-| `md5`, `sha1`, `sha256` | that hash type |
-| `filename\|md5`, `filename\|sha1`, `filename\|sha256` | the hash, text after the pipe |
+| `md5`, `sha1`, `sha224`, `sha256`, `sha384`, `sha512` | that hash type |
+| `filename\|` and one of those hashes | the hash, text after the pipe |
+| `imphash`, `ja3-fingerprint-md5` | `imphash`, `ja3` |
 | `url` | `url` |
-| `email-src`, `email-dst` | `email` |
+| `email`, `email-src`, `email-dst`, `email-reply-to`, `whois-registrant-email`, `dns-soa-email` | `email` |
 
 Any other type is dropped. A value longer than 511 bytes is cut.
 

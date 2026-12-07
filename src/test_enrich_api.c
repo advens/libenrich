@@ -361,6 +361,14 @@ static void test_policy(void) {
     CHECK(lookup(s, 0, "http://c2.example/a/../gate.php", &res) == 1);
     CHECK(lookup(s, 0, "http://c2.example/gate.php?x=1", &res) == 0);
     CHECK(lookup(s, 0, "http://c2.example/other", &res) == 0);
+
+    /* Every MISP email type is read as an email. */
+    CHECK(lookup(s, 0, "phish@mail.example", &res) == 1 && res.key_type == ENRICH_TYPE_EMAIL &&
+          has_text(res.labels, res.labels_len, "campaign-m"));
+    CHECK(lookup(s, 0, "Reply@Mail.Example", &res) == 1 && res.key_type == ENRICH_TYPE_EMAIL);
+    CHECK(lookup(s, 0, "reg@whois.example", &res) == 1);
+    CHECK(lookup(s, 0, "hostmaster@soa.example", &res) == 1);
+    CHECK(lookup(s, 0, "other@mail.example", &res) == 0);
     CHECK(lookup(s, 0, "/srv/share", &res) == 1 && res.type_mask == THRT_TYPE_TAGS);
 
     /* Overlay. */

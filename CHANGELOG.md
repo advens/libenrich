@@ -10,6 +10,12 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+### Fixed
+
+- The MISP import reads the attribute types `email`, `email-reply-to`,
+  `whois-registrant-email` and `dns-soa-email` as emails. They were
+  dropped, so a feed's sender and registrant addresses never matched.
+
 ## [2.0.0] - 2026-12-07
 
 FORMAT: `.thrt` version 6 and overlay version 3. Earlier files are
