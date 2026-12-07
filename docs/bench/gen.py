@@ -129,7 +129,11 @@ def main() -> None:
                     if k < 0.5:
                         s = domain()
                     elif k < 0.75:
-                        s = "https://" + domain() + "/x" + "".join(rng.choice(letters) for _ in range(8))
+                        # A URL on a listed domain matches through its host.
+                        d = domain()
+                        while d in strs:
+                            d = domain()
+                        s = "https://" + d + "/x" + "".join(rng.choice(letters) for _ in range(8))
                     else:
                         s = "%064x" % rng.getrandbits(256)
                     if s in strs:

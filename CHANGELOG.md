@@ -10,6 +10,42 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+FORMAT: `.thrt` version 6 and overlay version 3. Earlier files are
+refused; `enrich build` writes them again from the feeds. The first
+build after the upgrade is a full one: a fold refuses a version 5
+database.
+
+### Changed
+
+- Every indicator that is not an address is stored under a typed key
+  (host, domain, url, digest, email, other) in a canonical form, and a
+  lookup builds its keys with the same code. Case, a trailing dot, a
+  scheme, a default port, dot segments and escaped unreserved
+  characters no longer decide a match. Defanged feed values (`hxxp`,
+  `[.]`, `[@]`) are read back.
+- A domain indicator covers its subdomains, down to two labels. A URL
+  is matched whole, then through its host; an email, then through its
+  domain.
+- MISP `hostname` is a host and `domain` a domain. `sha224`, `sha384`,
+  `sha512`, their `filename|` forms, `imphash` and
+  `ja3-fingerprint-md5` are read.
+- Overlay entries are stored under the same keys and take an optional
+  `type`; `*.example.com` covers every subdomain.
+- A value its declared type cannot read (a URL declared `domain`) is
+  typed by its shape and counted on the `Retyped` line, never as other.
+  A value no type reads is refused and counted on the `Refused` line
+  (it replaces `No host`).
+
+### Added
+
+- `enrich_lookup_as()` takes the value's type from the caller.
+  `enrich_result_t` reports `key_type`, `match_kind` and
+  `ovl_match_kind`, taken from its reserved bytes; its size is
+  unchanged.
+- `lookup` prints `Read as` and `Matched`.
+- `thrt_key.h`, a corpus of feed values in `testdata/keys`, and a
+  `key` fuzz target.
+
 ## [1.3.1] - 2026-12-03
 
 PATCH: the builder refuses threat indicators that name no host. The C

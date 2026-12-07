@@ -36,7 +36,7 @@
 #define THRT_IP_ACCEL_MASK (THRT_IP_ACCEL_SLOTS - 1)
 
 #define THRT_MAGIC 0x54485254  // "THRT" in ASCII
-#define THRT_VERSION 5
+#define THRT_VERSION 6
 
 /* A string lookup walks at most this many slots from the home slot. The
  * builder refuses a table where an entry sits further away, so a lookup
@@ -103,7 +103,9 @@ typedef struct {
 
     // [V4] Feed Table
     uint32_t feed_count;  // Number of feed names (max 64)
-    uint32_t pad_v4;  // Alignment padding
+    // [V6] Bit thrt_key_bit(tag) is set for each key tag the string
+    // table holds, so a lookup skips the candidates no entry can match.
+    uint32_t key_types;
 
     // Offsets (bytes from start of file)
     uint64_t offset_metadata;

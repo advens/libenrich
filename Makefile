@@ -76,7 +76,7 @@ $(BUILDDIR)/enrich_version.o: $(SRCDIR)/enrich_version.c $(LIB_HEADERS) | $(BUIL
 	$(CC) $(CFLAGS) -c -o $@ $(SRCDIR)/enrich_version.c
 
 LIB_HEADERS := $(SRCDIR)/enrich.h $(SRCDIR)/thrt_format.h $(SRCDIR)/thrt_logic.h \
-               $(SRCDIR)/thrt_ipparse.h $(SRCDIR)/thrt_overlay.h $(SRCDIR)/prev_format.h \
+               $(SRCDIR)/thrt_ipparse.h $(SRCDIR)/thrt_key.h $(SRCDIR)/thrt_overlay.h $(SRCDIR)/prev_format.h \
                $(SRCDIR)/thrt_validate.h
 LIB_OBJS := $(BUILDDIR)/enrich_version.o $(BUILDDIR)/enrich_lib.o
 
@@ -145,8 +145,10 @@ test-enrichd: $(BUILDDIR)/enrichd $(BUILDDIR)/enrich
 	sh docs/check-enrichd.sh $(BUILDDIR)
 
 test: $(BUILDDIR)/$(SHLIB) $(BUILDDIR)/enrich $(BUILDDIR)/thrtutil $(BUILDDIR)/test_thrt_ipparse \
-		$(BUILDDIR)/test_prev $(BUILDDIR)/test_enrich_api
+		$(BUILDDIR)/test_thrt_key $(BUILDDIR)/test_thrt_key_scalar $(BUILDDIR)/test_prev $(BUILDDIR)/test_enrich_api
 	$(BUILDDIR)/test_thrt_ipparse
+	$(BUILDDIR)/test_thrt_key testdata/keys/corpus.tsv
+	$(BUILDDIR)/test_thrt_key_scalar testdata/keys/corpus.tsv
 	$(BUILDDIR)/test_prev
 	rm -rf $(BUILDDIR)/api && mkdir -p $(BUILDDIR)/api
 	$(BUILDDIR)/enrich -c testdata/api/enrich.json build >/dev/null
@@ -167,6 +169,12 @@ test: $(BUILDDIR)/$(SHLIB) $(BUILDDIR)/enrich $(BUILDDIR)/thrtutil $(BUILDDIR)/t
 $(BUILDDIR)/test_thrt_ipparse: $(SRCDIR)/test_thrt_ipparse.c | $(BUILDDIR)
 	$(CC) $(CFLAGS) -Werror -o $@ $(SRCDIR)/test_thrt_ipparse.c
 
+$(BUILDDIR)/test_thrt_key: $(SRCDIR)/test_thrt_key.c $(SRCDIR)/thrt_key.h $(SRCDIR)/thrt_ipparse.h | $(BUILDDIR)
+	$(CC) $(CFLAGS) -Werror -o $@ $(SRCDIR)/test_thrt_key.c
+
+$(BUILDDIR)/test_thrt_key_scalar: $(SRCDIR)/test_thrt_key.c $(SRCDIR)/thrt_key.h $(SRCDIR)/thrt_ipparse.h | $(BUILDDIR)
+	$(CC) $(CFLAGS) -Werror -DTHRT_SCAN_SCALAR -o $@ $(SRCDIR)/test_thrt_key.c
+
 $(BUILDDIR)/test_prev: $(SRCDIR)/test_prev.c | $(BUILDDIR)
 	$(CC) $(CFLAGS) -Werror -o $@ $(SRCDIR)/test_prev.c
 
@@ -180,6 +188,7 @@ $(BUILDDIR)/test_enrich_api: $(SRCDIR)/test_enrich_api.c $(SRCDIR)/enrich_lib.c 
 #   FUZZ_TARGET=ovly ./fuzz_enrich -max_total_time=60 <corpus dir>
 #   FUZZ_TARGET=thrt FUZZ_SEED=api/threat.thrt ./fuzz_enrich -max_len=64 -max_total_time=60 <corpus dir>
 #   FUZZ_TARGET=prev ./fuzz_enrich -max_total_time=60 <corpus dir>
+#   FUZZ_TARGET=key ./fuzz_enrich -max_total_time=60 <corpus dir> ../testdata/fuzz/key
 FUZZ_CC ?= clang
 fuzz: | $(BUILDDIR)
 	$(FUZZ_CC) $(CSTD) $(ARCHFLAGS) -I$(SRCDIR) -O1 -g $(THREADS) \
@@ -225,7 +234,7 @@ install: all
 	ln -sf $(SHLIB) $(DESTDIR)$(PREFIX)/lib/$(SHLIB_SONAME)
 	ln -sf $(SHLIB) $(DESTDIR)$(PREFIX)/lib/$(SHLIB_LINK)
 	cp $(SRCDIR)/enrich.h $(SRCDIR)/thrt_format.h $(SRCDIR)/thrt_logic.h \
-	   $(SRCDIR)/thrt_ipparse.h $(SRCDIR)/thrt_overlay.h $(SRCDIR)/prev_format.h \
+	   $(SRCDIR)/thrt_ipparse.h $(SRCDIR)/thrt_key.h $(SRCDIR)/thrt_overlay.h $(SRCDIR)/prev_format.h \
 	   $(DESTDIR)$(PREFIX)/include/enrich/
 	cp $(BUILDDIR)/enrich $(BUILDDIR)/thrtutil $(DESTDIR)$(PREFIX)/bin/
 	sed -e 's|@PREFIX@|$(PREFIX)|g' \

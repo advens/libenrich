@@ -3,17 +3,16 @@
  * A small binary file loaded alongside the main .thrt database and checked
  * before the normal CTI lookup on the hot path.
  *
- * Layout (version 2):
+ * Layout (version 3):
  *   [thrt_overlay_header_t]     32 bytes
  *   [thrt_overlay_entry_t * N]  40 bytes each
  *   [string pool]               NUL at offset 0, then NUL-terminated
  *                               indicator values and tags JSON arrays
  *   [uint32_t CRC32C]           4-byte trailer
  *
- * Version 1 stored only the 32-bit CRC32C of each indicator and matched on
- * it, so an unrelated value with the same CRC hit the entry, by chance or by
- * construction. Version 2 stores the value and a lookup compares it.
- * Version 1 files are refused.
+ * Each entry stores the typed canonical key of its indicator (thrt_key.h),
+ * "i:" and the standard text for an address, with its CRC32C. A lookup
+ * compares the key. Other versions are refused.
  *
  * Copyright 2026 Advens.
  *
@@ -61,7 +60,7 @@
  * ============================================================================ */
 
 #define THRT_OVERLAY_MAGIC 0x4F564C59 /* "OVLY" */
-#define THRT_OVERLAY_VERSION 2
+#define THRT_OVERLAY_VERSION 3
 #define THRT_OVERLAY_ENTRIES_MAX (1u << 24)
 
 #define OVERLAY_ACTION_ADD '+'
@@ -75,7 +74,7 @@
 #define THRT_OVERLAY_OK 0
 #define THRT_OVERLAY_ERR_IO 1       /* open, fstat or mmap failed */
 #define THRT_OVERLAY_ERR_FORMAT 2   /* magic, size or an entry is out of bounds */
-#define THRT_OVERLAY_ERR_VERSION 3  /* not version 2 */
+#define THRT_OVERLAY_ERR_VERSION 3  /* not version 3 */
 #define THRT_OVERLAY_ERR_CHECKSUM 4 /* trailing CRC32C mismatch */
 #define THRT_OVERLAY_ERR_NOMEM 5
 

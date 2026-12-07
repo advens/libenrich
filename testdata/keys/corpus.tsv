@@ -1,0 +1,111 @@
+# type<TAB>value<TAB>expected key, "-" when refused
+# type: h d u x e o as thrt_key_make() takes them; "r" before the letter
+# adds refanging, as the builder reads a feed; "?" is thrt_key_guess(),
+# whose expected value is the type letter it returns.
+#
+# hosts
+h	Evil.Example.COM	h:evil.example.com
+h	evil.example.com.	h:evil.example.com
+h	  evil.example.com  	h:evil.example.com
+h	evil.example.com..	-
+h	.evil.example.com	-
+h	evil..example.com	-
+h	ev il.example.com	-
+h	münchen.de	h:xn--mnchen-3ya.de
+h	München.de	h:xn--mnchen-3ya.de
+h	пример.рф	h:xn--e1afmkfd.xn--p1ai
+h	xn--mnchen-3ya.de	h:xn--mnchen-3ya.de
+h	_dmarc.example.com	h:_dmarc.example.com
+h	*.evil.example	d:evil.example
+h	203.0.113.7	-
+h	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example	-
+rh	evil[.]example[.]com	h:evil.example.com
+rh	evil(dot)example(.)com	h:evil.example.com
+d	Evil.Example	d:evil.example
+#
+# URLs
+u	http://Evil.Example/Gate.php	u:evil.example/Gate.php
+u	HTTPS://evil.example:443/a	u:evil.example/a
+u	http://evil.example:443/a	u:evil.example/a
+u	http://evil.example:8080/a	u:evil.example:8080/a
+u	evil.example:80/a	u:evil.example/a
+u	http://user:pw@evil.example/a	u:evil.example/a
+u	http://evil.example	u:evil.example/
+u	http://evil.example?x=1	u:evil.example/?x=1
+u	http://evil.example/a?	u:evil.example/a
+u	http://evil.example/a#frag	u:evil.example/a
+u	http://evil.example/a/./b/../c	u:evil.example/a/c
+u	http://evil.example/a/..	u:evil.example/
+u	http://evil.example/%7Euser/%2fx%2F	u:evil.example/~user/%2Fx%2F
+u	http://evil.example/a%zz	u:evil.example/a%25zz
+u	//cdn.example/x.js	u:cdn.example/x.js
+u	evil.example/gate.php	u:evil.example/gate.php
+u	103.117.72.60/ptj	u:103.117.72.60/ptj
+u	http://[2001:DB8::1]:8443/x	u:[2001:db8::1]:8443/x
+u	http://münchen.de/x	u:xn--mnchen-3ya.de/x
+u	ftp://evil.example:21/f	u:evil.example/f
+u	/	-
+u	/?1/	-
+u	///x	-
+u	http:///x	-
+u	http://evil.example:99999/	-
+u	http://evil.example:0/	-
+u	http://evil.example:8a/	-
+ru	hxxp://evil[.]example/a	u:evil.example/a
+ru	hXXps://evil[.]example[:]8443/a	u:evil.example:8443/a
+#
+# digests
+x	D41D8CD98F00B204E9800998ECF8427E	x:d41d8cd98f00b204e9800998ecf8427e
+x	da39a3ee5e6b4b0d3255bfef95601890afd80709	x:da39a3ee5e6b4b0d3255bfef95601890afd80709
+x	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855	x:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+x	d41d8cd98f00b204e9800998ecf8427	-
+x	z41d8cd98f00b204e9800998ecf8427e	-
+#
+# email
+e	Bad.Actor@Evil.Example	e:bad.actor@evil.example
+re	bad.actor[@]evil[.]example	e:bad.actor@evil.example
+e	@evil.example	-
+e	a@b@evil.example	-
+e	actor@[203.0.113.7]	-
+#
+# other
+o	  Invoice.PDF.exe  	o:Invoice.PDF.exe
+o	/srv/share	o:/srv/share
+#
+# shape inference
+?	203.0.113.7	i
+?	2001:db8::1	i
+?	evil.example.com	h
+?	http://evil.example/a	u
+?	//cdn.example/x.js	u
+?	evil.example/gate.php	u
+?	evil.example:8080	u
+?	d41d8cd98f00b204e9800998ecf8427e	x
+?	bad.actor@evil.example	e
+?	/	o
+?	/?1/	o
+?	/srv/share	o
+?	gate.php	h
+?	v1.2	o
+?	Invoice.PDF.exe	h
+?	Mozilla/5.0 (X11)	o
+?	localhost	o
+?	*.evil.example	h
+u	http://evil.example/a b	u:evil.example/a%20b
+u	http://evil.example/a%20b	u:evil.example/a%20b
+u	http://evil.example/caf%C3%A9?q=é	u:evil.example/caf%C3%A9?q=%C3%A9
+u	http://evil.example/café	u:evil.example/caf%C3%A9
+h	orееqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhttp.example	h:xn--orqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhttp-i35ba.example
+h	orееqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhttp.example	-
+h	200.3.0.0.	-
+?	192.0.2.1.	h
+u	http://evil.example/%4%43	u:evil.example/%254C
+u	http://evil.example/100%	u:evil.example/100%25
+?	evil.example:8080/x	u
+?	evil.example?a/b	u
+?	Evil.Example.	h
+?	a..example	o
+?	1.2	o
+?	v1.2	o
+?	bücher.example	h
+?	user@host.example/x	o

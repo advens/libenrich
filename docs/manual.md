@@ -394,7 +394,7 @@ context `Tags`. Two sources that tag one indicator keep both sets.
 
 An address is four decimal octets (no leading zero) or an IPv6
 address without a `%zone`, read the same way on every platform.
-Anything else is a string.
+Anything else is stored under a typed key: see Matching below.
 
 CSV, no header required. Columns are type, value, confidence, category,
 feed, tlp:
@@ -427,6 +427,57 @@ A saved MISP file must be named `.misp` or `.misp.json`. A STIX bundle
 must be named `.stix` or `.stix.json`. On `build`, any other `.json`
 file is the dictionary form above.
 
+## Matching
+
+A feed and a log write the same indicator in different ways. Every
+value that is not an address is stored under a key: its type and its
+canonical form. A lookup builds its keys with the same code, so case,
+a trailing dot, a scheme, a default port or an escaped character do not
+decide a match.
+
+| Type | Declared as | Canonical form |
+|------|-------------|----------------|
+| host | `hostname`, `host`, `fqdn` | lowercase ASCII, one trailing dot dropped, an IDN label as punycode (`xn--`); labels of 1 to 63 characters from `a-z 0-9 - _`, at most 253 in all |
+| domain | `domain`, `domain-name`, or a host written `*.example.com` | as host; it also covers every subdomain |
+| url | `url`, `uri` | scheme, user and password, fragment and an empty query dropped; host as above; port 80, 443 or the scheme's own default dropped; `.` and `..` segments resolved; an escaped letter, digit or `-._~` decoded, other escapes in uppercase; an empty path is `/` |
+| digest | `hash`, `md5`, `sha1`, `sha224`, `sha256`, `sha384`, `sha512`, `imphash`, `ja3` | lowercase hex of 32, 40, 56, 64, 96 or 128 digits; a digest type that is not hex (ssdeep, TLSH) is kept as other |
+| email | `email`, `email-src`, `email-dst`, `email-addr` | lowercase, with the domain as a host |
+| other | any other type | the value without surrounding blanks |
+
+A value with no type (`auto`, plain text, a CSV row without a type
+column) is typed by its shape: an address, then a URL (a scheme, `//`,
+or a host followed by `/`), then a digest, then an email, then a host.
+Anything else is other.
+
+The builder undoes the usual defanging of feed values (`hxxp`, `[.]`,
+`(.)`, `[dot]`, `[:]`, `[@]`, `[at]`). Feeds mislabel: a value its
+declared type cannot read, such as a URL declared `domain`, is typed by
+its shape instead and counted on the `Retyped` line of the build
+summary. A value that only reads as other is not retyped. A value no
+type reads is refused and counted on the `Refused` line. `-v` lists
+both. A URL with no host, such as `/` or `/?1/`, is refused,
+and so is a public indicator of no type that starts with a single `/`.
+A raw control, space or non-ASCII byte in a URL path or query is
+escaped, so `a b` and `a%20b` are one key. An address written with a
+root dot (`192.0.2.1.`) is not a host name.
+
+A lookup tries keys from the most specific to the least and keeps the
+first database entry and the first overlay entry it finds:
+
+1. A URL: the URL, then its host as below (or the address tables when
+   the host is an address).
+2. A host: the host, the domain of the same name, then each parent
+   domain down to two labels. `a.b.evil.example` is matched by a domain
+   indicator `evil.example`, never by `example`.
+3. An email: the address, then its domain as a host.
+4. A digest or other value: its key.
+
+A lookup with no type types the value by its shape, the same way. A
+value shaped like a host that matches nothing as a host is tried as
+other too, since a file name such as `invoice.pdf.exe` has that shape.
+`lookup` prints how the value was read (`Read as`) and, on a match,
+which key matched (`Matched`).
+
 ## Context
 
 Same database, layer `tags`.
@@ -454,19 +505,22 @@ Not a layer of the threat database. `path` is the JSON. `dest` is the
 {"entries":[{"ioc":"203.0.113.59","action":"whitelist"}]}
 ```
 
+An optional `type` says what `ioc` is, with the names of the Matching
+table; without it the value's shape decides. Entries are stored under
+the same keys as the database, so `{"ioc":"*.example.com","action":"whitelist"}`
+or `"type":"domain"` covers every subdomain, and a whitelisted URL host
+covers the URLs on it.
+
 `action` is `whitelist` (also `suppress` or `-`), `tag` (also `T`), or
 anything else, which means add. A whitelist hides the indicator
 entirely; with `"suppress_mode":"score"` it is only flagged. A tag
 entry carries `"tags":["...", "..."]`. An add entry takes `confidence`
 and `category`. An `ioc` longer than 4096 bytes, or listed twice, is
-an error. `enrich build` writes `dest` (temporary file, then rename)
-and prints the entry count. There is no `enrich` subcommand that
-queries an overlay.
+an error, and so is one its type cannot read. `enrich build` writes
+`dest` (temporary file, then rename) and prints the entry count. There
+is no `enrich` subcommand that queries an overlay.
 
-The file stores each value, and a lookup compares it. An overlay
-written before format version 2 matched on a 32-bit hash alone, so an
-unrelated value with the same hash hit the entry. Those files are
-refused; rebuild them.
+The file stores each entry's key, and a lookup compares it.
 
 ## GeoIP
 
@@ -661,6 +715,8 @@ enrich_result_t res;
 if (enrich_lookup(s, enrich_lookup_flags(e), "203.0.113.50", 12, &res) == 1) {
     /* res.flags, res.confidence, res.feed_mask, res.tags ... */
 }
+/* A field whose role says what it holds: */
+enrich_lookup_as(s, enrich_lookup_flags(e), ENRICH_TYPE_HOST, "www.evil.example", 16, &res);
 enrich_reader_leave(r);
 
 enrich_reload(e, NULL, err, sizeof err);         /* after a rebuild */
@@ -675,8 +731,17 @@ unmapped once every reader has moved on. Replace files by rename, as
 `enrich` does: a file rewritten in place under a live mapping can
 fault.
 
-The order of a lookup: the overlay first (a full whitelist ends it),
-then the database. `ENRICH_OPT_SKIP_PRIVATE` drops the CTI parts of a
+`enrich_lookup()` types the value by its shape; `enrich_lookup_as()`
+takes the type from the caller (`ENRICH_TYPE_HOST`, `_DOMAIN`, `_URL`,
+`_DIGEST`, `_EMAIL`, `_OTHER`, `_IP`), which a log enricher knows from
+the field. `res.key_type` says how the value was read. `res.match_kind`
+and `res.ovl_match_kind` say which key matched: `ENRICH_M_EXACT`,
+`ENRICH_M_DOMAIN` or `ENRICH_M_PARENT`, with `ENRICH_M_VIA_URL` or
+`ENRICH_M_VIA_EMAIL` when the host came from a URL or an email.
+
+The order of a lookup: the keys of Matching, from the most specific;
+for each, the overlay first (a full whitelist ends the lookup), then
+the database. `ENRICH_OPT_SKIP_PRIVATE` drops the CTI parts of a
 private, loopback, link-local, CGNAT or ULA address and keeps its
 tags. Values are taken with their length, are never truncated, and
 are refused past 4096 bytes. `enrich_lookup_batch()` takes many values
@@ -687,7 +752,7 @@ string values overlap; a batch of a few values gains little.
 `enrich_event_fold()` sums the
 fields of one event. `enrich_prevalence()` reads a `.prev`.
 
-The library reads `.thrt` version 5, overlay version 2 and `.prev`
+The library reads `.thrt` version 6, overlay version 3 and `.prev`
 version 3, and refuses any other version. `enrich_open()` takes any
 non-empty subset of the three paths; a rule engine can open the
 `.prev` alone.
@@ -695,7 +760,7 @@ non-empty subset of the three paths; a rule engine can open the
 `make test` runs `src/test_enrich_api.c` against `testdata/api`.
 `make sanitize` runs it under AddressSanitizer, UndefinedBehaviorSanitizer
 and ThreadSanitizer. `make fuzz` builds the libFuzzer harness
-`src/fuzz_enrich.c` for the three loaders, and `make fuzz-enrichd`
+`src/fuzz_enrich.c` for the three loaders and the key builder, and `make fuzz-enrichd`
 builds `src/fuzz_enrichd.c` for enrichd's request handling and key
 file parser. Both need a clang with libFuzzer; the comment at the top
 of each file says how to run it.
@@ -869,7 +934,7 @@ Releases are `MAJOR.MINOR.PATCH`. The shared library's SONAME is
 - The C API only grows. A program built against an earlier 1.x
   release runs against a later one. `enrich_options_t` starts with
   its own size, so a release can append fields to it, and
-  `enrich_result_t` keeps two reserved words.
+  `enrich_result_t` keeps five reserved bytes and a reserved word.
 - The `.thrt`, `.ovly` and `.prev` layouts do not change.
 - enrichd's routes, request bodies and response fields only grow. A
   client ignores a field it does not know.

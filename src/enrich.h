@@ -18,6 +18,7 @@
 #include "thrt_format.h"
 #include "thrt_logic.h"
 #include "thrt_ipparse.h"
+#include "thrt_key.h"
 #include "thrt_overlay.h"
 #include "prev_format.h"
 
@@ -167,6 +168,27 @@ typedef enum {
 #define ENRICH_R_OVERLAY 0x20u      /* an overlay entry matched */
 #define ENRICH_R_THRT 0x40u         /* a .thrt entry matched */
 
+/* enrich_lookup_as() types: what the caller knows the value is. A host is
+ * matched exactly and through the domains that contain it; a domain is the
+ * same name. A URL is matched whole, then through its host. An email is
+ * matched whole, then through its domain. */
+#define ENRICH_TYPE_AUTO 0          /* infer from the value's shape */
+#define ENRICH_TYPE_IP THRT_KEY_IP
+#define ENRICH_TYPE_HOST THRT_KEY_HOST
+#define ENRICH_TYPE_DOMAIN THRT_KEY_DOMAIN
+#define ENRICH_TYPE_URL THRT_KEY_URL
+#define ENRICH_TYPE_DIGEST THRT_KEY_DIGEST
+#define ENRICH_TYPE_EMAIL THRT_KEY_EMAIL
+#define ENRICH_TYPE_OTHER THRT_KEY_OTHER
+
+/* match_kind and ovl_match_kind: which candidate key matched. */
+#define ENRICH_M_EXACT 0x01u     /* the value's own key, or its address */
+#define ENRICH_M_DOMAIN 0x02u    /* a domain entry for the host itself */
+#define ENRICH_M_PARENT 0x03u    /* a domain entry for a parent of the host */
+#define ENRICH_M_KIND 0x0Fu      /* mask of the three above */
+#define ENRICH_M_VIA_URL 0x10u   /* through the host of a URL */
+#define ENRICH_M_VIA_EMAIL 0x20u /* through the domain of an email */
+
 /* Pointers point into the pinned snapshot and stay valid until the reader
  * leaves or enters again. tags, labels and overlay_tags are JSON arrays of
  * strings, not NUL-terminated. tags are the context layer (inventory,
@@ -191,7 +213,11 @@ typedef struct {
     const char *overlay_tags;   /* overlay tag entry */
     uint32_t labels_len;
     uint32_t overlay_tags_len;
-    uint64_t reserved[2];
+    uint8_t key_type;           /* ENRICH_TYPE_* the value was read as, 0 when refused */
+    uint8_t match_kind;         /* ENRICH_M_* of the .thrt match */
+    uint8_t ovl_match_kind;     /* ENRICH_M_* of the overlay match */
+    uint8_t reserved8[5];
+    uint64_t reserved;
 } enrich_result_t;
 
 /* 1: something to report: a match, a whitelist, a suppression, tags or
@@ -201,6 +227,13 @@ typedef struct {
  * snapshot, or one without a .thrt, misses on that part. opt_flags is
  * ENRICH_OPT_SKIP_PRIVATE or 0; enrich_lookup_flags() gives the handle's. */
 int enrich_lookup(const enrich_snap_t *s, uint32_t opt_flags, const char *value, size_t len, enrich_result_t *out);
+
+/* enrich_lookup() with the value's type given by the caller, such as a
+ * log field whose role says it holds a host or a URL. type is an
+ * ENRICH_TYPE_*; any other value returns ENRICH_EINVAL. A value its type
+ * refuses misses. */
+int enrich_lookup_as(const enrich_snap_t *s, uint32_t opt_flags, int type, const char *value, size_t len,
+                     enrich_result_t *out);
 
 typedef struct {
     const char *value;

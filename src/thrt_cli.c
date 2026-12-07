@@ -103,6 +103,31 @@ static void print_type(uint8_t mask) {
     if (first) printf("(none)");
 }
 
+static const char *key_type_name(uint8_t t) {
+    switch (t) {
+    case ENRICH_TYPE_IP: return "address";
+    case ENRICH_TYPE_HOST: return "host";
+    case ENRICH_TYPE_DOMAIN: return "domain";
+    case ENRICH_TYPE_URL: return "url";
+    case ENRICH_TYPE_DIGEST: return "digest";
+    case ENRICH_TYPE_EMAIL: return "email";
+    case ENRICH_TYPE_OTHER: return "other";
+    default: return "not a valid indicator";
+    }
+}
+
+static const char *match_name(uint8_t m) {
+    static char buf[48];
+    const char *kind = "exact";
+    if ((m & ENRICH_M_KIND) == ENRICH_M_DOMAIN) kind = "domain";
+    if ((m & ENRICH_M_KIND) == ENRICH_M_PARENT) kind = "parent domain";
+    snprintf(buf, sizeof buf, "%s%s", kind,
+             (m & ENRICH_M_VIA_URL)     ? ", through the URL host"
+             : (m & ENRICH_M_VIA_EMAIL) ? ", through the email domain"
+                                        : "");
+    return buf;
+}
+
 int main(int argc, char **argv) {
     enrich_options_t opt;
     enrich_t *e = NULL;
@@ -149,9 +174,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("[*] Type: %s\n", kinds[res.kind <= ENRICH_KIND_IPV6 ? res.kind : 0]);
+    printf("[*] Read as: %s\n", key_type_name(res.key_type));
 
     if (res.flags & ENRICH_R_THRT) {
         printf("\n%s>>> MATCH FOUND! <<<%s\n", ICON_WARN, COL_RESET);
+        printf("   Matched    : %s\n", match_name(res.match_kind));
         if (res.type_mask & THRT_TYPE_CTI) printf("   Confidence : %d%%\n", res.confidence);
         if (res.type_mask & THRT_TYPE_CTI_R) printf("   Restricted : confidence %d%%\n", res.confidence_r);
         printf("   Type       : "); print_type(res.type_mask); printf("\n");

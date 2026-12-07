@@ -67,6 +67,7 @@
 
 #include "thrt_format.h"
 #include "thrt_ipparse.h"
+#include "thrt_key.h"
 #include "thrt_logic.h"
 #include "thrt_validate.h"
 
@@ -214,11 +215,16 @@ static int delete_entry_eq(const delete_entry_t *a, const delete_entry_t *b) {
     return strcmp(a->str, b->str) == 0;
 }
 
-/* Describe a value the way add_ioc() stores it. str is borrowed. */
-static void delete_probe_of(const char *value, int is_ip_type, delete_entry_t *d) {
+static size_t ioc_string_key(const char *value, const char *type, char *out, size_t cap, int *ktype, int *retyped);
+
+/* Describe a value the way add_ioc() stores it: its range, or its key in
+ * buf. Returns 0 when add_ioc() would refuse the value. */
+static int delete_probe_of(const char *value, const char *type, delete_entry_t *d, char *buf, size_t cap) {
     parsed_ip_t ip;
+    size_t n;
+    int kt;
     memset(d, 0, sizeof *d);
-    if (parse_ip_or_cidr(value, is_ip_type, &ip)) {
+    if (parse_ip_or_cidr(value, ioc_type_is_ip(type), &ip)) {
         if (ip.family == 4) {
             d->kind = DEL_KIND_IPV4;
             d->v4_start = ip.v4_start;
@@ -230,11 +236,18 @@ static void delete_probe_of(const char *value, int is_ip_type, delete_entry_t *d
             memcpy(d->v6_end, ip.v6_end, 16);
             d->key = ioc_key_ipv6(ip.v6_start, ip.v6_end);
         }
-        return;
+        return 1;
     }
+    {
+        int retyped;
+        n = ioc_string_key(value, type, buf, cap - 1, &kt, &retyped);
+    }
+    if (n == 0) return 0;
+    buf[n] = '\0';
     d->kind = DEL_KIND_STR;
-    d->str = (char *)value;
-    d->key = ioc_key_str(thrt_hash(value));
+    d->str = buf;
+    d->key = ioc_key_str(thrt_hash(buf));
+    return 1;
 }
 
 static int delete_set_has(const delete_entry_t *probe) {
@@ -244,17 +257,19 @@ static int delete_set_has(const delete_entry_t *probe) {
     return 0;
 }
 
-static void delete_set_add(const char *value, int is_ip_type) {
+/* Returns 0 when the value is not one add_ioc() would store. */
+static int delete_set_add(const char *value, const char *type) {
     delete_entry_t probe;
     delete_entry_t *entry;
     uint32_t bucket;
+    char key[THRT_KEY_CAP(THRT_KEY_INPUT_MAX) + 1];
     if (!g_delete_set) delete_set_init();
-    delete_probe_of(value, is_ip_type, &probe);
-    if (delete_set_has(&probe)) return;
+    if (!delete_probe_of(value, type, &probe, key, sizeof key)) return 0;
+    if (delete_set_has(&probe)) return 1;
     entry = xmalloc(sizeof(delete_entry_t));
     *entry = probe;
     if (probe.kind == DEL_KIND_STR) {
-        entry->str = strdup(value);
+        entry->str = strdup(key);
         if (entry->str == NULL) {
             fprintf(stderr, "thrtutil: out of memory (delete set)\n");
             exit(1);
@@ -264,6 +279,7 @@ static void delete_set_add(const char *value, int is_ip_type) {
     entry->next = g_delete_set->buckets[bucket];
     g_delete_set->buckets[bucket] = entry;
     g_delete_set->count++;
+    return 1;
 }
 
 static void delete_set_free(void) {
@@ -308,7 +324,8 @@ static struct {
     size_t ipv4_count; size_t ipv6_count; size_t domain_count;
     size_t email_count; size_t hash_count; size_t skipped_count;
     size_t deleted_count; size_t added_count; size_t tags_count;
-    size_t rejected_cidr_count; size_t rejected_hostless_count;
+    size_t rejected_cidr_count; size_t rejected_key_count;
+    size_t url_count; size_t other_count; size_t retyped_count;
 } stats = {0};
 
 static thrt_ip_accel_t ip_accel_db[THRT_IP_ACCEL_SLOTS];
@@ -494,6 +511,7 @@ static uint32_t add_meta_raw(uint8_t confidence, uint8_t confidence_r, uint8_t t
                              uint8_t tlp_mask, uint16_t category_mask, uint64_t feed_mask,
                              const char *tags_json, const char *labels_json);
 static int add_ioc(const char* value, const char* type, uint32_t meta_idx);
+static void csv_autodetect_type(const char *val, char *out, size_t outsz);
 
 /* ============================================================================
  * ADD METADATA (V4)
@@ -865,9 +883,23 @@ static int ioc_is_hostless(const char *value) {
 }
 
 static void note_hostless(const char *value) {
-    stats.rejected_hostless_count++;
+    stats.rejected_key_count++;
     if (g_verbose)
         fprintf(stderr, "  [reject] no host, not indexed: %s\n", value);
+}
+
+/* The key add_ioc() stores for a string value, without a NUL; 0 when the
+ * value is refused. See thrt_key_declared(). */
+static size_t ioc_string_key(const char *value, const char *type, char *out, size_t cap, int *ktype, int *retyped) {
+    unsigned flags = g_current_layer == LAYER_TAGS ? 0 : THRT_KEY_REFANG;
+    return thrt_key_declared(type, value, strlen(value), flags, out, cap, ktype, retyped);
+}
+
+static void note_refused(const char *value, const char *type) {
+    stats.rejected_key_count++;
+    if (g_verbose)
+        fprintf(stderr, "  [reject] not a valid %s, not indexed: %s\n", type && type[0] ? type : "indicator",
+                value);
 }
 
 /* Returns 0 when the value is refused, 1 otherwise. A duplicate counts as
@@ -935,12 +967,28 @@ static int add_ioc(const char* value, const char* type, uint32_t meta_idx) {
     }
 
     {
-        uint64_t h = thrt_hash(value);
-        uint64_t key = ioc_key_str(h);
+        char kbuf[THRT_KEY_CAP(THRT_KEY_INPUT_MAX) + 1];
+        int kt;
+        int retyped;
+        size_t klen = ioc_string_key(value, type, kbuf, sizeof kbuf - 1, &kt, &retyped);
+        if (klen > 0 && retyped) {
+            stats.retyped_count++;
+            if (g_verbose) fprintf(stderr, "  [retype] not a valid %s, read by its shape: %s\n", type ? type : "", value);
+        }
+        uint64_t h;
+        uint64_t key;
         size_t len;
         size_t offset;
         uint32_t idx;
         delete_entry_t id = {0};
+        if (klen == 0) {
+            note_refused(value, type);
+            return 0;
+        }
+        kbuf[klen] = '\0';
+        value = kbuf;
+        h = thrt_hash(value);
+        key = ioc_key_str(h);
         id.kind = DEL_KIND_STR;
         id.str = (char *)value;
         if (!ioc_dedup_pre_add(key, &id, meta_idx)) return 1;
@@ -954,10 +1002,14 @@ static int add_ioc(const char* value, const char* type, uint32_t meta_idx) {
         str_db.items[str_db.count++] = (builder_string_t){ h, (uint32_t)offset, meta_idx };
         ioc_dedup_commit(key, IOC_KIND_STR, idx);
 
-        if (type && strcasestr(type, "hash")) stats.hash_count++;
-        else if (strchr(value, '@')) stats.email_count++;
-        else if (len >= 32 && strspn(value, "0123456789abcdefABCDEF") == len) stats.hash_count++;
-        else stats.domain_count++;
+        switch (kt) {
+        case THRT_KEY_HOST:
+        case THRT_KEY_DOMAIN: stats.domain_count++; break;
+        case THRT_KEY_URL: stats.url_count++; break;
+        case THRT_KEY_EMAIL: stats.email_count++; break;
+        case THRT_KEY_DIGEST: stats.hash_count++; break;
+        default: stats.other_count++; break;
+        }
     }
     return 1;
 }
@@ -974,7 +1026,10 @@ static void emit_normalized_ioc_v4(normalized_ioc_v4_t *ioc) {
     if (!ioc || strlen(ioc->value) == 0) return;
 
     if (ioc->action == '-') {
-        delete_set_add(ioc->value, ioc_type_is_ip(ioc->type));
+        if (!delete_set_add(ioc->value, ioc->type)) {
+            note_refused(ioc->value, ioc->type);
+            return;
+        }
         stats.deleted_count++;
         if (g_verbose) {
             printf("  [DELETE] %s\n", ioc->value);
@@ -1459,8 +1514,6 @@ static void process_plaintext(const char* filename) {
     while (fgets(line, sizeof(line), f)) {
         char *val;
         normalized_ioc_v4_t ioc = {0};
-        struct in_addr a4;
-        struct in6_addr a6;
         line[strcspn(line, "\r\n")] = 0;
         val = trim(line);
         if (val[0] == 0 || val[0] == '#' || val[0] == ';') continue;
@@ -1472,22 +1525,7 @@ static void process_plaintext(const char* filename) {
         ioc.tlp_mask = THRT_TLP_CLEAR;
         snprintf(ioc.feed, sizeof(ioc.feed), "%s", g_default_source);
 
-        /* Auto-detect type */
-        if (inet_pton(AF_INET, val, &a4) == 1 || inet_pton(AF_INET6, val, &a6) == 1) {
-            snprintf(ioc.type, sizeof(ioc.type), "%s", "ip");
-        } else if (strchr(val, '@')) {
-            snprintf(ioc.type, sizeof(ioc.type), "%s", "email");
-        } else {
-            size_t len = strlen(val);
-            if ((len == 32 || len == 40 || len == 64 || len == 128) &&
-                strspn(val, "0123456789abcdefABCDEF") == len) {
-                snprintf(ioc.type, sizeof(ioc.type), "%s", "hash");
-            } else if (strstr(val, "://")) {
-                snprintf(ioc.type, sizeof(ioc.type), "%s", "url");
-            } else {
-                snprintf(ioc.type, sizeof(ioc.type), "%s", "domain");
-            }
-        }
+        csv_autodetect_type(val, ioc.type, sizeof(ioc.type));
 
         emit_normalized_ioc_v4(&ioc);
         count++;
@@ -1855,8 +1893,8 @@ static const char *misp_type_to_ioc_type(const char *misp_type) {
         return "ip";
     if (strcmp(misp_type, "ip-src|port") == 0 || strcmp(misp_type, "ip-dst|port") == 0)
         return "ip";
-    if (strcmp(misp_type, "domain") == 0 || strcmp(misp_type, "hostname") == 0)
-        return "domain";
+    if (strcmp(misp_type, "domain") == 0) return "domain";
+    if (strcmp(misp_type, "hostname") == 0 || strcmp(misp_type, "hostname|port") == 0) return "hostname";
     if (strcmp(misp_type, "domain|ip") == 0)
         return "domain|ip"; /* composite - emit both */
     if (strcmp(misp_type, "md5") == 0) return "md5";
@@ -1865,6 +1903,11 @@ static const char *misp_type_to_ioc_type(const char *misp_type) {
     if (strcmp(misp_type, "filename|md5") == 0) return "md5";
     if (strcmp(misp_type, "filename|sha1") == 0) return "sha1";
     if (strcmp(misp_type, "filename|sha256") == 0) return "sha256";
+    if (strcmp(misp_type, "sha224") == 0 || strcmp(misp_type, "filename|sha224") == 0) return "sha224";
+    if (strcmp(misp_type, "sha384") == 0 || strcmp(misp_type, "filename|sha384") == 0) return "sha384";
+    if (strcmp(misp_type, "sha512") == 0 || strcmp(misp_type, "filename|sha512") == 0) return "sha512";
+    if (strcmp(misp_type, "imphash") == 0) return "imphash";
+    if (strcmp(misp_type, "ja3-fingerprint-md5") == 0) return "ja3";
     if (strcmp(misp_type, "url") == 0) return "url";
     if (strcmp(misp_type, "email-src") == 0 || strcmp(misp_type, "email-dst") == 0)
         return "email";
@@ -3174,13 +3217,6 @@ static void load_existing_thrt(const char *filename) {
         if (ht[i].meta_idx == 0xFFFFFFFF) continue; /* Empty slot */
 
         str_val = str_base + ht[i].string_offset;
-        /* The database being folded may hold a path-only key. It is dropped
-         * here, so the fold writes a database without it. */
-        if (ht[i].meta_idx < hdr->metadata_count &&
-            (meta[ht[i].meta_idx].type_mask & THRT_TYPE_TAGS) == 0 && ioc_is_hostless(str_val)) {
-            note_hostless(str_val);
-            continue;
-        }
         len = strlen(str_val);
 
         ensure_capacity();
@@ -3340,6 +3376,7 @@ static void write_thrt(const char *filename) {
         }
         ht[idx].hash_key = h;
         ht[idx].string_offset = str_db.items[i].offset;
+        hdr.key_types |= thrt_key_bit(str_pool.data[str_db.items[i].offset]);
         ht[idx].meta_idx = str_db.items[i].meta_idx;
         if (dist >= THRT_PROBE_MAX) {
             report_probe_run(ht, hash_slots, idx, dist);
@@ -3493,9 +3530,11 @@ static void write_thrt(const char *filename) {
         printf("\n%s Breakdown:\n", ICON_INFO);
         printf("   IPv4 Ranges    : %s%zu%s\n", COL_CYAN, ip_db.count, COL_RESET);
         printf("   IPv6 Ranges    : %s%zu%s\n", COL_CYAN, ip6_db.count, COL_RESET);
-        printf("   Domains/URLs   : %s%zu%s\n", COL_YELLOW, stats.domain_count, COL_RESET);
+        printf("   Domains        : %s%zu%s\n", COL_YELLOW, stats.domain_count, COL_RESET);
+        printf("   URLs           : %s%zu%s\n", COL_YELLOW, stats.url_count, COL_RESET);
         printf("   Emails         : %s%zu%s\n", COL_YELLOW, stats.email_count, COL_RESET);
         printf("   File Hashes    : %s%zu%s\n", COL_YELLOW, stats.hash_count, COL_RESET);
+        printf("   Other          : %s%zu%s\n", COL_YELLOW, stats.other_count, COL_RESET);
         printf("   Unique Meta    : %zu\n", meta_db.count);
         printf("   Unique Feeds   : %zu\n", feed_db.count);
         printf("\n%s Layer Stats:\n", ICON_INFO);
@@ -3508,9 +3547,12 @@ static void write_thrt(const char *filename) {
         if (stats.rejected_cidr_count > 0)
             printf("   Not a network  : %s%zu%s (indexed as strings; -v lists them)\n", COL_RED,
                    stats.rejected_cidr_count, COL_RESET);
-        if (stats.rejected_hostless_count > 0)
-            printf("   No host        : %s%zu%s (not indexed; -v lists them)\n", COL_RED,
-                   stats.rejected_hostless_count, COL_RESET);
+        if (stats.retyped_count > 0)
+            printf("   Retyped        : %s%zu%s (not a valid indicator for its declared type, read by its shape; -v lists them)\n",
+                   COL_YELLOW, stats.retyped_count, COL_RESET);
+        if (stats.rejected_key_count > 0)
+            printf("   Refused        : %s%zu%s (not a valid indicator for its type; -v lists them)\n", COL_RED,
+                   stats.rejected_key_count, COL_RESET);
 
         printf("\n%s Feeds:\n", ICON_INFO);
         for (size_t i = 0; i < feed_db.count && i < 10; i++) {
@@ -3588,33 +3630,24 @@ typedef struct {
 
 /* Detect the IOC type from a bare value (used when no 'type' column). */
 static void csv_autodetect_type(const char *val, char *out, size_t outsz) {
-    /* Bare address or a well-formed CIDR -> an IP range. The same strict parse
-     * add_ioc uses, so the two cannot disagree: testing only the part before
-     * the slash classified "103.117.72.60/ptj" (a scheme-less URL) as an IP. */
+    /* Bare address or a well-formed CIDR -> an IP range, with the strict
+     * parse add_ioc uses. Anything else is typed by its shape, with the
+     * rule a lookup without a field role uses, so a scheme-less URL such as
+     * "103.117.72.60/ptj" is a URL and never a network. */
     parsed_ip_t ip;
-    size_t len;
+    const char *name = "auto";
     if (parse_ip_or_cidr(val, 1, &ip)) {
         snprintf(out, outsz, "%s", "ip");
         return;
     }
-    len = strlen(val);
-    if ((len == 32 || len == 40 || len == 64 || len == 128) &&
-        strspn(val, "0123456789abcdefABCDEF") == len) {
-        snprintf(out, outsz, "%s", "hash");
-        return;
+    switch (thrt_key_guess(val, strlen(val))) {
+    case THRT_KEY_HOST: name = "hostname"; break;
+    case THRT_KEY_URL: name = "url"; break;
+    case THRT_KEY_DIGEST: name = "hash"; break;
+    case THRT_KEY_EMAIL: name = "email"; break;
+    default: name = "other"; break;
     }
-    /* A scheme, or any path separator, means a URL. Feeds commonly ship
-     * scheme-less URLs ("103.117.72.60/ptj"); calling those domains would put a
-     * path into the domain table where no lookup can ever match it. */
-    if (strstr(val, "://") || strchr(val, '/')) {
-        snprintf(out, outsz, "%s", "url");
-        return;
-    }
-    if (strchr(val, '@')) {
-        snprintf(out, outsz, "%s", "email");
-        return;
-    }
-    snprintf(out, outsz, "%s", "domain");
+    snprintf(out, outsz, "%s", name);
 }
 
 /* Try to interpret tokens as a header row. Returns 1 if it looks like a header

@@ -203,7 +203,7 @@ status 400 -H "Authorization: $KEY_AMBER" -d '{"value":"evil.example","returnFor
 
 # Snapshot facts, and no key needed for health.
 status 200 -H "Authorization: Bearer $KEY_AMBER" "$URL/v1/db"
-js 'j["thrt"]["format"] == 5 and j["overlay"]["entries"] == 4'
+js 'j["thrt"]["format"] == 6 and j["overlay"]["entries"] == 4'
 gen=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["generation"])' "$D/body")
 
 # Reload: replace the database by rename; the next lookup sees it.

@@ -13,6 +13,12 @@
  *                     recomputed for the same reason.
  *   FUZZ_TARGET=prev  The input is a .prev file, checked and mapped in
  *                     memory the way enrich_open() does, then looked up.
+ *   FUZZ_TARGET=key   The input is a value. Every key type is built from
+ *                     it, with and without refanging, and must be stable:
+ *                     the key built again from its own body is the same.
+ *                     The key a lookup builds must be the builder's key
+ *                     for the type it guessed. The value is then looked
+ *                     up, typed and untyped.
  *
  * Build: make fuzz (needs a clang with libFuzzer).
  *
@@ -131,7 +137,10 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
     long n;
     (void)argc;
     (void)argv;
-    g_mode = (t && strcmp(t, "ovly") == 0) ? 2 : (t && strcmp(t, "prev") == 0) ? 3 : 1;
+    g_mode = (t && strcmp(t, "ovly") == 0)  ? 2
+             : (t && strcmp(t, "prev") == 0) ? 3
+             : (t && strcmp(t, "key") == 0)  ? 4
+                                             : 1;
     snprintf(g_tmp, sizeof g_tmp, "/tmp/fuzz_enrich.%ld.ovly", (long)getpid());
     if (g_mode != 1) return 0;
     if (seed == NULL || (f = fopen(seed, "rb")) == NULL) {
@@ -222,8 +231,51 @@ static void fuzz_ovly(const uint8_t *data, size_t size) {
     free(b);
 }
 
+static void fuzz_key(const uint8_t *data, size_t size) {
+    static const int types[] = {THRT_KEY_HOST, THRT_KEY_DOMAIN, THRT_KEY_URL,
+                                THRT_KEY_DIGEST, THRT_KEY_EMAIL, THRT_KEY_OTHER};
+    char key[THRT_KEY_CAP(THRT_KEY_INPUT_MAX)];
+    char again[THRT_KEY_CAP(THRT_KEY_INPUT_MAX)];
+    enrich_result_t r;
+    const char *v = (const char *)data;
+
+    if (size > THRT_KEY_INPUT_MAX + 16) return;
+    (void)thrt_key_guess(v, size);
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++) {
+        for (unsigned flags = 0; flags <= THRT_KEY_REFANG; flags++) {
+            int got;
+            size_t n = thrt_key_make(types[i], v, size, flags, key, sizeof key, &got, NULL);
+            size_t m;
+            if (n == 0) continue;
+            if (n > sizeof key || key[0] != (char)got || key[1] != ':') __builtin_trap();
+            /* Canonical means stable: the body read again as the same type
+             * gives the same key. Escaping can take a body past the input
+             * limit, and such a body is not read again. */
+            if (got == THRT_KEY_OTHER || n - 2 > THRT_KEY_INPUT_MAX) continue;
+            m = thrt_key_make(got, key + 2, n - 2, 0, again, sizeof again, NULL, NULL);
+            if (m != n || memcmp(key, again, n) != 0) __builtin_trap();
+        }
+    }
+    /* The lookup's own key of a value it guesses is the builder's key of
+     * that value as the guessed type. */
+    if (size <= THRT_KEY_INPUT_MAX && memchr(v, '\0', size) == NULL) {
+        query_t q;
+        size_t kl = 0;
+        if (classify(v, size, 0, &q, key, sizeof key, &kl) == ENRICH_OK && kl > 0) {
+            int got;
+            size_t n = thrt_key_make(q.ktype, v, size, 0, again, sizeof again, &got, NULL);
+            if (n != kl || memcmp(key, again, n) != 0) __builtin_trap();
+        }
+    }
+    (void)enrich_lookup(NULL, 0, v, size, &r);
+    for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
+        (void)enrich_lookup_as(NULL, 0, types[i], v, size, &r);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-    if (g_mode == 1)
+    if (g_mode == 4)
+        fuzz_key(data, size);
+    else if (g_mode == 1)
         fuzz_thrt(data, size);
     else if (g_mode == 3)
         fuzz_prev(data, size);

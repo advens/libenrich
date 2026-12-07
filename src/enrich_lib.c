@@ -26,7 +26,9 @@
 
 #define CACHE_LINE 64
 #define BATCH_CHUNK 64
+#ifndef IP_TEXT_MAX
 #define IP_TEXT_MAX 46 /* INET6_ADDRSTRLEN */
+#endif
 
 /* ------------------------------------------------------------------------
  * Errors
@@ -143,6 +145,7 @@ typedef struct {
     atomic_uint refs;
     file_id_t id;
     thrt_overlay_t *o;
+    uint32_t key_types; /* thrt_key_bit() of every entry's key tag */
 } ovl_db_t;
 
 typedef struct {
@@ -258,6 +261,8 @@ static int ovl_db_load(const char *path, ovl_db_t **out, char *err, size_t err_l
         return ENRICH_ENOMEM;
     }
     atomic_init(&d->refs, 0);
+    for (uint32_t i = 0; i < o->header->entry_count; i++)
+        d->key_types |= thrt_key_bit(o->string_pool[o->entries[i].value_offset]);
     /* The identity comes from before the load, so a file replaced during
      * the load is seen as changed on the next reload. */
     file_id_of(&st, &d->id);
@@ -647,12 +652,16 @@ uint32_t enrich_lookup_flags(const enrich_t *e) {
  * ------------------------------------------------------------------------ */
 
 typedef struct {
-    uint8_t kind;
+    uint8_t kind;    /* enrich_kind_t of the value */
     uint8_t has_hash;
+    uint8_t ktype;   /* THRT_KEY_* the value is read as; 0 when no key */
     uint32_t v4;
+    thrt_url_parts_t url; /* where the host sits in a URL key */
     uint8_t v6[16];
-    uint64_t hash;
+    uint64_t hash;   /* first candidate key, for the batch prefetch */
 } query_t;
+
+#define KEY_CAP THRT_KEY_CAP(ENRICH_VALUE_MAX)
 
 static inline uint64_t value_hash(const char *v, size_t len) {
     return (uint64_t)(crc32c_platform(0xFFFFFFFFu, v, len) ^ 0xFFFFFFFFu);
@@ -665,21 +674,58 @@ static int value_check(const char *v, size_t len) {
     return ENRICH_OK;
 }
 
-static int classify(const char *v, size_t len, query_t *q) {
+/* Read the value as type (THRT_KEY_*, THRT_KEY_IP, or 0 to infer it from
+ * its shape), and build its own key into key. An address needs no key. A
+ * value its type refuses gets ktype 0 and misses. */
+/* An address, read the way the builder reads one: on the value as it
+ * is. Returns 1 and fills q, or 0. */
+static inline int classify_ip(const char *v, size_t len, query_t *q) {
+    if (v == NULL) return 0;
+    if (len <= 15 && thrt_ipv4_strict(v, len, &q->v4)) {
+        q->kind = ENRICH_KIND_IPV4;
+    } else if (len < IP_TEXT_MAX && len > 1 && (v[1] == ':' || memchr(v, ':', len) != NULL) &&
+               thrt_ipv6_strict(v, len, q->v6)) {
+        q->kind = ENRICH_KIND_IPV6;
+    } else {
+        return 0;
+    }
+    q->ktype = THRT_KEY_IP;
+    q->has_hash = 0;
+    return 1;
+}
+
+/* key holds cap bytes, which must be KEY_CAP or THRT_KEY_CAP(len). */
+static int classify(const char *v, size_t len, int type, query_t *q, char *key, size_t cap, size_t *klen) {
     int rc = value_check(v, len);
     q->kind = ENRICH_KIND_STRING;
     q->has_hash = 0;
+    q->ktype = 0;
+    *klen = 0;
     if (rc != ENRICH_OK) return rc;
-    /* The builder reads addresses with the same two functions. */
-    if (len <= 15 && thrt_ipv4_strict(v, len, &q->v4)) {
-        q->kind = ENRICH_KIND_IPV4;
-        return ENRICH_OK;
+    if ((type == 0 || type == THRT_KEY_IP) && classify_ip(v, len, q)) return ENRICH_OK;
+    if (type == THRT_KEY_IP) return ENRICH_OK;
+    if (type == 0) {
+        int plain;
+        type = thrt_key_guess_ex(v, len, &plain);
+        if (plain && len + 2 <= cap) {
+            /* The guess checked the whole value: lowercase is its key. */
+            thrt_trim(&v, &len);
+            if (v[len - 1] == '.') len--;
+            key[0] = (char)type;
+            key[1] = ':';
+            thrt_lower_copy(key + 2, v, len);
+            *klen = len + 2;
+            q->ktype = (uint8_t)type;
+            q->hash = value_hash(key, *klen);
+            q->has_hash = 1;
+            return ENRICH_OK;
+        }
     }
-    if (len < IP_TEXT_MAX && thrt_ipv6_strict(v, len, q->v6)) {
-        q->kind = ENRICH_KIND_IPV6;
-        return ENRICH_OK;
-    }
-    q->hash = value_hash(v, len);
+    if (type == THRT_KEY_IP) return ENRICH_OK;
+    *klen = thrt_key_make(type, v, len, 0, key, cap, NULL, &q->url);
+    if (*klen == 0) return ENRICH_OK;
+    q->ktype = (uint8_t)key[0];
+    q->hash = value_hash(key, *klen);
     q->has_hash = 1;
     return ENRICH_OK;
 }
@@ -720,60 +766,278 @@ static int has_report(const enrich_result_t *r) {
            r->labels != NULL || r->overlay_tags != NULL;
 }
 
-static int resolve(const enrich_snap_t *s, uint32_t opt_flags, const char *v, size_t len, query_t *q,
-                   enrich_result_t *out) {
-    const thrt_metadata_t *m = NULL;
-    const thrt_db_t *d = s ? s->thrt : NULL;
-    int priv = 0;
+/* One lookup walks its candidate keys from the most specific to the
+ * least. The first overlay entry and the first .thrt entry found stand;
+ * later candidates only fill what is still empty. */
+typedef struct {
+    const enrich_snap_t *s;
+    const thrt_db_t *d;
+    enrich_result_t *out;
+    const thrt_metadata_t *m;
+    uint32_t thrt_types; /* key_types of the .thrt, 0 without one */
+    uint32_t ovl_types;  /* key_types of the overlay, 0 without one */
+    int ovl_done;
+    int priv;
+    int suppressed;
+} walk_t;
+
+static void apply_overlay(walk_t *w, const thrt_overlay_entry_t *oe, uint8_t kind) {
+    enrich_result_t *out = w->out;
+    out->flags |= ENRICH_R_OVERLAY;
+    out->ovl_match_kind = kind;
+    if (oe->action == OVERLAY_ACTION_WHITELIST) {
+        if (oe->suppress_mode == OVERLAY_SUPPRESS_FULL) {
+            w->suppressed = 1;
+            return;
+        }
+        out->flags |= ENRICH_R_WHITELISTED;
+    } else if (oe->action == OVERLAY_ACTION_TAG) {
+        out->ovl_type_mask = oe->type_mask;
+        if (oe->tags_length != 0) {
+            out->overlay_tags = w->s->ovl->o->string_pool + oe->tags_offset;
+            out->overlay_tags_len = oe->tags_length;
+        }
+    } else {
+        out->flags |= ENRICH_R_MATCH;
+        out->ovl_type_mask = oe->type_mask;
+        out->ovl_confidence = oe->confidence;
+        out->ovl_category_mask = oe->category_mask;
+    }
+}
+
+/* Look one key up in the overlay, once per walk. Returns 1 when a
+ * whitelist ends the walk. */
+static int probe_overlay(walk_t *w, const char *key, size_t len, uint64_t h, uint8_t kind) {
+    const thrt_overlay_entry_t *oe;
+    if (w->ovl_done || !(w->ovl_types & thrt_key_bit(key[0]))) return 0;
+    oe = thrt_overlay_find(w->s->ovl->o, h, key, len);
+    if (oe == NULL) return 0;
+    w->ovl_done = 1;
+    apply_overlay(w, oe, kind);
+    return w->suppressed;
+}
+
+/* Probe one key. Returns 1 when the walk can stop. */
+static int probe_key_h(walk_t *w, const char *key, size_t len, uint64_t h, uint8_t kind) {
+    if (probe_overlay(w, key, len, h, kind)) return 1;
+    if (w->m == NULL && (w->thrt_types & thrt_key_bit(key[0])) &&
+        (w->d->bloom == NULL || bloom_maybe(w->d, h))) {
+        w->m = thrt_find_string(w->d, key, len, h);
+        if (w->m != NULL) w->out->match_kind = kind;
+    }
+    return w->ovl_done && w->m != NULL;
+}
+
+static int probe_key(walk_t *w, const char *key, size_t len, uint8_t kind) {
+    if (!((w->thrt_types | w->ovl_types) & thrt_key_bit(key[0]))) return 0;
+    return probe_key_h(w, key, len, value_hash(key, len), kind);
+}
+
+/* Start the read of the first bloom byte (or the home slot) of a key
+ * the .thrt may hold. */
+static inline void prefetch_key(const walk_t *w, char tag, uint64_t h) {
+    if (!(w->thrt_types & thrt_key_bit(tag))) return;
+    if (w->d->bloom != NULL)
+        PREFETCH(&w->d->bloom[((uint32_t)h & w->d->bloom_mask) >> 3]);
+    else
+        PREFETCH(&w->d->ht[(uint32_t)h & (w->d->hdr->hash_slots - 1)]);
+}
+
+/* An address: overlay "i:" key, then the range tables. */
+static int probe_ip(walk_t *w, int family, uint32_t v4, const uint8_t *v6, uint8_t kind) {
+    if (family == 4)
+        w->priv |= thrt_is_private_ipv4(v4);
+    else
+        w->priv |= thrt_is_private_ipv6(v6);
+    if (!w->ovl_done && (w->ovl_types & thrt_key_bit(THRT_KEY_IP))) {
+        char key[2 + IP_TEXT_MAX];
+        size_t n = 2;
+        key[0] = THRT_KEY_IP;
+        key[1] = ':';
+        if (family == 4) {
+            for (int sh = 24; sh >= 0; sh -= 8) {
+                unsigned b = (v4 >> sh) & 0xFF;
+                if (b >= 100) key[n++] = (char)('0' + b / 100);
+                if (b >= 10) key[n++] = (char)('0' + b / 10 % 10);
+                key[n++] = (char)('0' + b % 10);
+                if (sh > 0) key[n++] = '.';
+            }
+        } else {
+            size_t t = thrt_ipv6_text(v6, key + 2, sizeof key - 2);
+            n = t ? t + 2 : 0;
+        }
+        if (n > 0 && probe_overlay(w, key, n, value_hash(key, n), kind)) return 1;
+    }
+    if (w->m == NULL && w->d != NULL) {
+        if (family == 4)
+            w->m = thrt_lookup_ip_accel(w->d->v4, w->d->accel, w->d->meta, v4);
+        else
+            w->m = thrt_lookup_ipv6(w->d->v6, (int)w->d->hdr->ipv6_range_count, w->d->meta, (uint8_t *)v6);
+        if (w->m != NULL) w->out->match_kind = kind;
+    }
+    return w->ovl_done && w->m != NULL;
+}
+
+/* The candidates of a host name: "h:" on the name, "d:" on the name,
+ * then "d:" on each parent down to two labels. Each is hashed and its
+ * bloom byte requested before any is probed, so the cache misses of a
+ * walk overlap instead of following one another. CRC32C continues from
+ * the tag, so a parent's key is hashed where it lies in the name. */
+enum { HOST_CANDS = 2 + THRT_HOST_MAX / 2 };
+typedef struct {
+    uint64_t h[HOST_CANDS];
+    size_t off[HOST_CANDS];
+    size_t n;
+} host_cands_t;
+
+static void host_cands(const walk_t *w, const char *name, size_t hlen, host_cands_t *c) {
+    uint32_t th = crc32c_platform(0xFFFFFFFFu, "h:", 2), td = crc32c_platform(0xFFFFFFFFu, "d:", 2);
+    size_t off = 0, step;
+    c->h[0] = (uint64_t)(crc32c_platform(th, name, hlen) ^ 0xFFFFFFFFu);
+    c->h[1] = (uint64_t)(crc32c_platform(td, name, hlen) ^ 0xFFFFFFFFu);
+    c->off[0] = c->off[1] = 0;
+    c->n = 2;
+    while (c->n < HOST_CANDS && thrt_parent_domain(name + off, hlen - off, &step)) {
+        off += step;
+        c->off[c->n] = off;
+        c->h[c->n++] = (uint64_t)(crc32c_platform(td, name + off, hlen - off) ^ 0xFFFFFFFFu);
+    }
+    if (w->d != NULL) {
+        prefetch_key(w, THRT_KEY_HOST, c->h[0]);
+        for (size_t i = 1; i < c->n; i++) prefetch_key(w, THRT_KEY_DOMAIN, c->h[i]);
+    }
+}
+
+static inline int host_wanted(const walk_t *w) {
+    return ((w->thrt_types | w->ovl_types) & (thrt_key_bit(THRT_KEY_HOST) | thrt_key_bit(THRT_KEY_DOMAIN))) != 0;
+}
+
+/* Probe the candidates c of the name in buf, which holds two free bytes,
+ * then the name, and is overwritten. via is ENRICH_M_VIA_* or 0. */
+static int probe_host_c(walk_t *w, char *buf, size_t hlen, uint8_t via, const host_cands_t *c) {
+    buf[0] = THRT_KEY_HOST;
+    buf[1] = ':';
+    if (probe_key_h(w, buf, hlen + 2, c->h[0], ENRICH_M_EXACT | via)) return 1;
+    buf[0] = THRT_KEY_DOMAIN;
+    if (probe_key_h(w, buf, hlen + 2, c->h[1], ENRICH_M_DOMAIN | via)) return 1;
+    for (size_t i = 2; i < c->n; i++) {
+        size_t off = c->off[i];
+        buf[off] = THRT_KEY_DOMAIN;
+        buf[off + 1] = ':';
+        if (probe_key_h(w, buf + off, hlen - off + 2, c->h[i], ENRICH_M_PARENT | via)) return 1;
+    }
+    return 0;
+}
+
+static int probe_host(walk_t *w, char *buf, size_t hlen, uint8_t via) {
+    host_cands_t c;
+    if (!host_wanted(w)) return 0;
+    host_cands(w, buf + 2, hlen, &c);
+    return probe_host_c(w, buf, hlen, via, &c);
+}
+
+/* The shape of a file name ("invoice.pdf.exe") is the shape of a host.
+ * A lookup that only guessed the type tries the value as an "o:" key
+ * too. Apart from resolve() so its buffer is not in every lookup's
+ * frame. */
+static __attribute__((noinline)) void probe_other(walk_t *w, const char *v, size_t len) {
+    char kbuf[KEY_CAP];
+    size_t n;
+    if (!((w->thrt_types | w->ovl_types) & thrt_key_bit(THRT_KEY_OTHER))) return;
+    n = thrt_key_make(THRT_KEY_OTHER, v, len, 0, kbuf, sizeof kbuf, NULL, NULL);
+    if (n > 0) probe_key(w, kbuf, n, ENRICH_M_EXACT);
+}
+
+/* The host inside a URL or an email key, as its own candidates. pre,
+ * when not NULL, holds them already hashed. */
+static int probe_host_of(walk_t *w, const char *host, size_t hlen, int host_ip, uint8_t via,
+                         const host_cands_t *pre) {
+    char buf[2 + THRT_HOST_MAX + 2];
+    if (host_ip == 4 || host_ip == 6) {
+        uint32_t v4 = 0;
+        uint8_t v6[16];
+        if (host_ip == 4 ? thrt_ipv4_strict(host, hlen, &v4) : thrt_ipv6_strict(host, hlen, v6))
+            return probe_ip(w, host_ip, v4, v6, ENRICH_M_EXACT | via);
+        return 0;
+    }
+    if (hlen > THRT_HOST_MAX) return 0;
+    memcpy(buf + 2, host, hlen);
+    if (pre != NULL) return probe_host_c(w, buf, hlen, via, pre);
+    return probe_host(w, buf, hlen, via);
+}
+
+static int resolve(const enrich_snap_t *s, uint32_t opt_flags, const char *v, size_t len, int type, const query_t *q,
+                   const char *key, size_t klen, enrich_result_t *out) {
+    char hbuf[2 + THRT_HOST_MAX + 2];
+    walk_t w;
 
     memset(out, 0, sizeof *out);
     out->kind = q->kind;
+    out->key_type = q->ktype;
+    if (q->ktype == 0) return 0;
 
-    if (s != NULL && s->ovl != NULL) {
-        const thrt_overlay_entry_t *oe;
-        if (!q->has_hash) {
-            q->hash = value_hash(v, len);
-            q->has_hash = 1;
+    memset(&w, 0, sizeof w);
+    w.s = s;
+    w.d = s ? s->thrt : NULL;
+    w.out = out;
+    w.ovl_done = s == NULL || s->ovl == NULL;
+    w.thrt_types = w.d != NULL ? w.d->hdr->key_types : 0;
+    w.ovl_types = w.ovl_done ? 0 : s->ovl->key_types;
+
+    switch (q->ktype) {
+    case THRT_KEY_IP:
+        probe_ip(&w, q->kind == ENRICH_KIND_IPV4 ? 4 : 6, q->v4, q->v6, ENRICH_M_EXACT);
+        break;
+    case THRT_KEY_HOST:
+    case THRT_KEY_DOMAIN:
+        /* A value read as a host or a domain is the same name. */
+        if (klen - 2 > THRT_HOST_MAX) break;
+        memcpy(hbuf + 2, key + 2, klen - 2);
+        if (probe_host(&w, hbuf, klen - 2, 0) || type != 0) break;
+        probe_other(&w, v, len);
+        break;
+    case THRT_KEY_URL: {
+        host_cands_t c, *pre = NULL;
+        uint64_t h = value_hash(key, klen);
+        if (q->url.host_ip == 0 && q->url.host_len <= THRT_HOST_MAX && host_wanted(&w)) {
+            host_cands(&w, key + q->url.host_off, q->url.host_len, &c);
+            pre = &c;
         }
-        oe = thrt_overlay_find(s->ovl->o, q->hash, v, len);
-        if (oe != NULL) {
-            out->flags |= ENRICH_R_OVERLAY;
-            if (oe->action == OVERLAY_ACTION_WHITELIST) {
-                if (oe->suppress_mode == OVERLAY_SUPPRESS_FULL) {
-                    out->flags = ENRICH_R_OVERLAY | ENRICH_R_SUPPRESSED;
-                    return 1;
-                }
-                out->flags |= ENRICH_R_WHITELISTED;
-            } else if (oe->action == OVERLAY_ACTION_TAG) {
-                out->ovl_type_mask = oe->type_mask;
-                if (oe->tags_length != 0) {
-                    out->overlay_tags = s->ovl->o->string_pool + oe->tags_offset;
-                    out->overlay_tags_len = oe->tags_length;
-                }
-            } else {
-                out->flags |= ENRICH_R_MATCH;
-                out->ovl_type_mask = oe->type_mask;
-                out->ovl_confidence = oe->confidence;
-                out->ovl_category_mask = oe->category_mask;
-            }
-        }
+        if (w.d != NULL) prefetch_key(&w, THRT_KEY_URL, h);
+        if ((w.thrt_types | w.ovl_types) & thrt_key_bit(THRT_KEY_URL))
+            if (probe_key_h(&w, key, klen, h, ENRICH_M_EXACT)) break;
+        if (q->url.host_ip == 0 && pre == NULL) break;
+        probe_host_of(&w, key + q->url.host_off, q->url.host_len, q->url.host_ip, ENRICH_M_VIA_URL, pre);
+        break;
+    }
+    case THRT_KEY_EMAIL: {
+        const char *at;
+        if (probe_key(&w, key, klen, ENRICH_M_EXACT)) break;
+        at = memchr(key, '@', klen);
+        if (at != NULL) probe_host_of(&w, at + 1, (size_t)(key + klen - at - 1), 0, ENRICH_M_VIA_EMAIL, NULL);
+        break;
+    }
+    default:
+        probe_key(&w, key, klen, ENRICH_M_EXACT);
+        break;
     }
 
-    if (q->kind == ENRICH_KIND_IPV4) {
-        priv = thrt_is_private_ipv4(q->v4);
-        if (d) m = thrt_lookup_ip_accel(d->v4, d->accel, d->meta, q->v4);
-    } else if (q->kind == ENRICH_KIND_IPV6) {
-        priv = thrt_is_private_ipv6(q->v6);
-        if (d) m = thrt_lookup_ipv6(d->v6, (int)d->hdr->ipv6_range_count, d->meta, q->v6);
-    } else if (d) {
-        if (d->bloom == NULL || bloom_maybe(d, q->hash))
-            m = thrt_find_string(d, v, len, q->hash);
+    if (w.suppressed) {
+        uint8_t kt = out->key_type, ok = out->ovl_match_kind;
+        memset(out, 0, sizeof *out);
+        out->kind = q->kind;
+        out->key_type = kt;
+        out->ovl_match_kind = ok;
+        out->flags = ENRICH_R_OVERLAY | ENRICH_R_SUPPRESSED;
+        return 1;
     }
-    if (priv) out->flags |= ENRICH_R_PRIVATE;
+    if (w.priv) out->flags |= ENRICH_R_PRIVATE;
 
-    if (m != NULL) {
+    if (w.m != NULL) {
+        const thrt_metadata_t *m = w.m;
+        const thrt_db_t *d = w.d;
+        int skip = w.priv && (opt_flags & ENRICH_OPT_SKIP_PRIVATE);
         out->flags |= ENRICH_R_THRT;
-        int skip = priv && (opt_flags & ENRICH_OPT_SKIP_PRIVATE);
         if (m->tags_length != 0) {
             out->tags = d->pool + m->tags_offset;
             out->tags_len = m->tags_length;
@@ -803,16 +1067,72 @@ static int resolve(const enrich_snap_t *s, uint32_t opt_flags, const char *v, si
     return has_report(out);
 }
 
-int enrich_lookup(const enrich_snap_t *s, uint32_t opt_flags, const char *value, size_t len, enrich_result_t *out) {
+/* A value with a key, built in key (cap bytes). */
+static inline int lookup_key(const enrich_snap_t *s, uint32_t opt_flags, int type, const char *value, size_t len,
+                             enrich_result_t *out, char *key, size_t cap) {
+    size_t klen;
     query_t q;
-    int rc;
-    if (out == NULL) return ENRICH_EINVAL;
-    rc = classify(value, len, &q);
+    int rc = classify(value, len, type, &q, key, cap, &klen);
     if (rc != ENRICH_OK) {
         memset(out, 0, sizeof *out);
         return rc;
     }
-    return resolve(s, opt_flags, value, len, &q, out);
+    return resolve(s, opt_flags, value, len, type, &q, key, klen, out);
+}
+
+/* Most values are short: their key fits a small buffer, and only a long
+ * one pays for the frame of KEY_CAP bytes. */
+#define SHORT_VALUE 256
+static __attribute__((noinline)) int lookup_long(const enrich_snap_t *s, uint32_t opt_flags, int type,
+                                                 const char *value, size_t len, enrich_result_t *out) {
+    char key[KEY_CAP];
+    return lookup_key(s, opt_flags, type, value, len, out, key, sizeof key);
+}
+
+static int lookup_typed(const enrich_snap_t *s, uint32_t opt_flags, int type, const char *value, size_t len,
+                        enrich_result_t *out) {
+    query_t q;
+    if (out == NULL) return ENRICH_EINVAL;
+    if ((type == 0 || type == THRT_KEY_IP) && classify_ip(value, len, &q))
+        return resolve(s, opt_flags, value, len, type, &q, NULL, 0, out);
+    if (len <= SHORT_VALUE) {
+        char key[THRT_KEY_CAP(SHORT_VALUE)];
+        return lookup_key(s, opt_flags, type, value, len, out, key, sizeof key);
+    }
+    return lookup_long(s, opt_flags, type, value, len, out);
+}
+
+int enrich_lookup(const enrich_snap_t *s, uint32_t opt_flags, const char *value, size_t len, enrich_result_t *out) {
+    return lookup_typed(s, opt_flags, 0, value, len, out);
+}
+
+int enrich_lookup_as(const enrich_snap_t *s, uint32_t opt_flags, int type, const char *value, size_t len,
+                     enrich_result_t *out) {
+    switch (type) {
+    case 0:
+    case ENRICH_TYPE_IP:
+    case ENRICH_TYPE_HOST:
+    case ENRICH_TYPE_DOMAIN:
+    case ENRICH_TYPE_URL:
+    case ENRICH_TYPE_DIGEST:
+    case ENRICH_TYPE_EMAIL:
+    case ENRICH_TYPE_OTHER:
+        return lookup_typed(s, opt_flags, type, value, len, out);
+    default:
+        if (out) memset(out, 0, sizeof *out);
+        return ENRICH_EINVAL;
+    }
+}
+
+/* resolve() for a batch value. The batch keeps only hashes, so a value
+ * with a key has it built again in scratch (KEY_CAP bytes). */
+static int resolve_batch(const enrich_snap_t *s, uint32_t opt_flags, const enrich_value_t *v, const query_t *q,
+                         char *scratch, enrich_result_t *out) {
+    query_t again;
+    size_t klen = 0;
+    if (q->ktype == THRT_KEY_IP || q->ktype == 0) return resolve(s, opt_flags, v->value, v->len, 0, q, NULL, 0, out);
+    classify(v->value, v->len, 0, &again, scratch, KEY_CAP, &klen);
+    return resolve(s, opt_flags, v->value, v->len, 0, &again, scratch, klen, out);
 }
 
 /* A string lookup is a chain of dependent reads: the bloom bits, the
@@ -827,7 +1147,7 @@ int enrich_lookup(const enrich_snap_t *s, uint32_t opt_flags, const char *value,
  * gives. Every prefetched address is inside the mapping: the bounds
  * resolve() relies on are checked before the address is formed. */
 static inline int batch_string(const query_t *q, int rc) {
-    return rc == ENRICH_OK && q->kind == ENRICH_KIND_STRING;
+    return rc == ENRICH_OK && q->has_hash;
 }
 
 static void batch_prefetch(const thrt_db_t *d, const enrich_value_t *v, const query_t *q, const int *qrc,
@@ -867,6 +1187,7 @@ size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enr
                            enrich_result_t *out, int *status) {
     query_t q[BATCH_CHUNK];
     int qrc[BATCH_CHUNK];
+    char kscratch[KEY_CAP];
     size_t hits = 0;
     const thrt_db_t *d = s ? s->thrt : NULL;
 
@@ -874,7 +1195,8 @@ size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enr
     for (size_t base = 0; base < n; base += BATCH_CHUNK) {
         size_t m = n - base < BATCH_CHUNK ? n - base : BATCH_CHUNK;
         for (size_t i = 0; i < m; i++) {
-            qrc[i] = classify(v[base + i].value, v[base + i].len, &q[i]);
+            size_t klen;
+            qrc[i] = classify(v[base + i].value, v[base + i].len, 0, &q[i], kscratch, KEY_CAP, &klen);
             if (d == NULL || !batch_string(&q[i], qrc[i])) continue;
             if (d->bloom != NULL)
                 PREFETCH(&d->bloom[((uint32_t)q[i].hash & d->bloom_mask) >> 3]);
@@ -885,7 +1207,7 @@ size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enr
         for (size_t i = 0; i < m; i++) {
             int rc = qrc[i];
             if (rc == ENRICH_OK)
-                rc = resolve(s, opt_flags, v[base + i].value, v[base + i].len, &q[i], &out[base + i]);
+                rc = resolve_batch(s, opt_flags, &v[base + i], &q[i], kscratch, &out[base + i]);
             else
                 memset(&out[base + i], 0, sizeof out[base + i]);
             if (status) status[base + i] = rc;
