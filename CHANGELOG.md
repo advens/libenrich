@@ -10,6 +10,10 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-09
+
+The C ABI, the SONAME and the on-disk formats are unchanged.
+
 ### Fixed
 
 - `enrich sync --apply --full` over a `.thrt` of an earlier format
@@ -483,7 +487,8 @@ PATCH: each MISP page is folded and released. The C ABI, the SONAME
 - `enrich` builds a `.thrt` from a JSON config and can fetch GeoIP,
   MISP, and plain files. It does not distribute files to edges.
 
-[Unreleased]: https://github.com/advens/libenrich/compare/2.1.0...HEAD
+[Unreleased]: https://github.com/advens/libenrich/compare/2.1.1...HEAD
+[2.1.1]: https://github.com/advens/libenrich/releases/tag/2.1.1
 [2.1.0]: https://github.com/advens/libenrich/releases/tag/2.1.0
 [2.0.1]: https://github.com/advens/libenrich/releases/tag/2.0.1
 [2.0.0]: https://github.com/advens/libenrich/releases/tag/2.0.0
