@@ -1,0 +1,1 @@
+{"name": "Public DNS resolvers", "type": "cidr", "list": ["192.0.2.53/32", "192.0.2.0/30", "203.0.113.0/24", "2001:db8:53::/48", "not an address"]}

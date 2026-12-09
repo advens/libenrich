@@ -480,6 +480,54 @@ other too, since a file name such as `invoice.pdf.exe` has that shape.
 `lookup` prints how the value was read (`Read as`) and, on a match,
 which key matched (`Matched`).
 
+## Warninglists
+
+A domain indicator covers every subdomain, so an indicator that names a
+public suffix, a dynamic DNS zone or a site every network reaches
+matches ordinary traffic. The `warninglists` object of the config names
+the files the builder checks every CTI value against. It is a top-level
+object, not a row of `feeds`:
+
+```json
+"warninglists": {
+  "psl": "/var/lib/enrich/public_suffix_list.dat",
+  "lists": [
+    "/var/lib/enrich/misp-warninglists/lists/dynamic-dns/list.json",
+    "/var/lib/enrich/misp-warninglists/lists/tranco10k/list.json",
+    "/var/lib/enrich/misp-warninglists/lists/public-dns-v4/list.json"
+  ]
+}
+```
+
+`psl` is the public suffix list (`public_suffix_list.dat` from
+publicsuffix.org), ICANN and private sections alike. A host or domain
+indicator that is itself a public suffix (`com.cn`, `co.uk`,
+`duckdns.org`, `github.io`) is dropped. `lists` are MISP warninglists
+(`list.json` from github.com/MISP/misp-warninglists), of type
+`hostname`, `string` or `cidr`; any other type stops the build, so a
+list named in the config is never silently ignored.
+
+- A host or domain indicator is dropped when it is an entry of a
+  `hostname` or `string` list. A subdomain of an entry is a specific
+  indicator and is kept: `hopto.org` on the dynamic DNS list is
+  dropped, `c2.hopto.org` is not.
+- An address or network indicator is dropped when a `cidr` list holds
+  all of it.
+- URL, email, digest and other indicators are not checked: they name
+  one resource, not a zone.
+- The tags layer is not checked.
+
+Names compare in canonical form, so an IDN entry matches its punycode.
+A dropped value is counted on the `Warninglisted` line of the build
+summary; `-v` lists each one with the list that holds it. The overlay
+still adds a value on purpose.
+
+A full build checks every value. A fold checks the values of its
+segment and keeps the entries already in the database, so a value
+added to a list leaves the database at the next full build.
+`thrtutil` takes the same files as `--psl <file>` and
+`--warninglist <list.json>` (repeated).
+
 ## Context
 
 Same database, layer `tags`.

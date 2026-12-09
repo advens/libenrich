@@ -567,12 +567,64 @@ static int write_overlays(struct json_object *cfg)
     return 0;
 }
 
+/* The config the command runs with, for the builder options every build
+ * and fold takes. */
+static struct json_object *g_cfg;
+
+/* Appends --psl and --warninglist from the config's "warninglists" object:
+ *   "warninglists": {"psl": "<public_suffix_list.dat>",
+ *                    "lists": ["<misp-warninglists/lists/NAME/list.json>", ...]}
+ * 0, or -1 when the object is malformed or argv is full. */
+static int add_warninglist_args(char **av, int *ac, int max)
+{
+    struct json_object *wl = NULL, *lists = NULL;
+    const char *psl;
+    size_t i, n;
+
+    if (g_cfg == NULL || !json_object_object_get_ex(g_cfg, "warninglists", &wl) || wl == NULL)
+        return 0;
+    if (!json_object_is_type(wl, json_type_object)) {
+        fprintf(stderr, "enrich: warninglists must be an object\n");
+        return -1;
+    }
+    psl = jstr(wl, "psl");
+    if (psl != NULL) {
+        if (*ac + 2 >= max)
+            goto full;
+        av[(*ac)++] = "--psl";
+        av[(*ac)++] = (char *)psl;
+    }
+    if (!json_object_object_get_ex(wl, "lists", &lists) || lists == NULL)
+        return 0;
+    if (!json_object_is_type(lists, json_type_array)) {
+        fprintf(stderr, "enrich: warninglists.lists must be an array of paths\n");
+        return -1;
+    }
+    n = json_object_array_length(lists);
+    for (i = 0; i < n; i++) {
+        struct json_object *e = json_object_array_get_idx(lists, i);
+        if (e == NULL || !json_object_is_type(e, json_type_string)) {
+            fprintf(stderr, "enrich: warninglists.lists must be an array of paths\n");
+            return -1;
+        }
+        if (*ac + 2 >= max)
+            goto full;
+        av[(*ac)++] = "--warninglist";
+        av[(*ac)++] = (char *)json_object_get_string(e);
+    }
+    return 0;
+full:
+    fprintf(stderr, "enrich: too many warninglists\n");
+    return -1;
+}
+
 static int compile_output(struct json_object *cfg)
 {
     const char *out = jstr(cfg, "output");
     struct json_object *feeds = NULL;
     char *argv[MAX_ARGV];
     int argc = 0;
+    int base;
     int i, n;
 
     if (out == NULL) {
@@ -584,6 +636,9 @@ static int compile_output(struct json_object *cfg)
     argv[argc++] = "enrich";
     argv[argc++] = "-o";
     argv[argc++] = (char *)out;
+    if (add_warninglist_args(argv, &argc, MAX_ARGV) != 0)
+        return -1;
+    base = argc;
 
     if (json_object_object_get_ex(cfg, "feeds", &feeds) && feeds != NULL) {
         n = json_object_array_length(feeds);
@@ -616,7 +671,7 @@ static int compile_output(struct json_object *cfg)
             argv[argc++] = (char *)path;
         }
     }
-    if (argc < 4) {
+    if (argc == base) {
         fprintf(stderr, "enrich: no .thrt inputs in feeds\n");
         return -1;
     }
@@ -798,13 +853,15 @@ static int fold_segment(const char *segment, const char *out, const char *feed_k
                         int snapshot, const char *ttl, const char *generation,
                         int misp_delta)
 {
-    char *av[16];
+    char *av[MAX_ARGV];
     int ac = 0;
     int rc;
 
     if (segment == NULL || out == NULL)
         return -1;
     av[ac++] = "enrich";
+    if (add_warninglist_args(av, &ac, MAX_ARGV - 14) != 0)
+        return -1;
     av[ac++] = "--apply-delta";
     av[ac++] = (char *)segment;
     av[ac++] = "-o";
@@ -2100,6 +2157,7 @@ int main(int argc, char **argv)
     }
     cfg_fd = open_chosen_config(config, &cfg_path);
     cfg = load_config(cfg_fd, cfg_path);
+    g_cfg = cfg;
     if (strcmp(cmd, "build") == 0)
         cmd_build(cfg);
     else if (strcmp(cmd, "fetch") == 0)

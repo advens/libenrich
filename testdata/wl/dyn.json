@@ -1,0 +1,8 @@
+{
+  "description": "Dynamic DNS zones",
+  "list": ["hopto.org", "*.zapto.org", ".ddns.net", "Sytes.NET."],
+  "matching_attributes": ["hostname", "domain"],
+  "name": "List of known dynamic DNS domains",
+  "type": "hostname",
+  "version": 1
+}

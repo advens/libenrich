@@ -70,6 +70,7 @@
 #include "thrt_key.h"
 #include "thrt_logic.h"
 #include "thrt_validate.h"
+#include "thrt_wl.h"
 
 // Constants
 #define MAX_LINE_LEN 65536
@@ -326,7 +327,14 @@ static struct {
     size_t deleted_count; size_t added_count; size_t tags_count;
     size_t rejected_cidr_count; size_t rejected_key_count;
     size_t url_count; size_t other_count; size_t retyped_count;
+    size_t warninglisted_count;
 } stats = {0};
+
+/* Warninglists and the public suffix list (--warninglist, --psl). A CTI
+ * host, domain or address on one is dropped; the tags layer is not
+ * filtered. */
+static thrt_wl_t g_wl;
+static int g_wl_active = 0;
 
 static thrt_ip_accel_t ip_accel_db[THRT_IP_ACCEL_SLOTS];
 static uint8_t *bloom_filter = NULL;
@@ -902,6 +910,11 @@ static void note_refused(const char *value, const char *type) {
                 value);
 }
 
+static void note_warninglisted(const char *value, const char *list) {
+    stats.warninglisted_count++;
+    if (g_verbose) fprintf(stderr, "  [warninglist] %s: %s\n", list, value);
+}
+
 /* Returns 0 when the value is refused, 1 otherwise. A duplicate counts as
  * stored: it merges into the entry already present. */
 static int add_ioc(const char* value, const char* type, uint32_t meta_idx) {
@@ -918,6 +931,14 @@ static int add_ioc(const char* value, const char* type, uint32_t meta_idx) {
         uint64_t key;
         uint32_t idx;
         builder_ipv6_t *e;
+        if (g_wl_active && g_current_layer != LAYER_TAGS) {
+            const char *wl = ip.family == 4 ? thrt_wl_v4(&g_wl, ip.v4_start, ip.v4_end)
+                                            : thrt_wl_v6(&g_wl, ip.v6_start, ip.v6_end);
+            if (wl != NULL) {
+                note_warninglisted(value, wl);
+                return 0;
+            }
+        }
         if (ip.family == 4) {
             delete_entry_t id = {0};
             id.kind = DEL_KIND_IPV4;
@@ -986,6 +1007,13 @@ static int add_ioc(const char* value, const char* type, uint32_t meta_idx) {
             return 0;
         }
         kbuf[klen] = '\0';
+        if (g_wl_active && g_current_layer != LAYER_TAGS && (kt == THRT_KEY_HOST || kt == THRT_KEY_DOMAIN)) {
+            const char *wl = thrt_wl_host(&g_wl, kbuf + 2, klen - 2);
+            if (wl != NULL) {
+                note_warninglisted(value, wl);
+                return 0;
+            }
+        }
         value = kbuf;
         h = thrt_hash(value);
         key = ioc_key_str(h);
@@ -3560,6 +3588,9 @@ static void write_thrt(const char *filename) {
         if (stats.rejected_key_count > 0)
             printf("   Refused        : %s%zu%s (not a valid indicator for its type; -v lists them)\n", COL_RED,
                    stats.rejected_key_count, COL_RESET);
+        if (stats.warninglisted_count > 0)
+            printf("   Warninglisted  : %s%zu%s (a public suffix or on a warninglist; -v lists them)\n", COL_YELLOW,
+                   stats.warninglisted_count, COL_RESET);
 
         printf("\n%s Feeds:\n", ICON_INFO);
         for (size_t i = 0; i < feed_db.count && i < 10; i++) {
@@ -4305,6 +4336,9 @@ static void print_usage(const char* prog) {
     fprintf(stderr, "  -i              Incremental mode: load existing DB, apply delta files\n");
     fprintf(stderr, "  -l <layer>      Set layer for subsequent files: cti, cti_r, tags\n");
     fprintf(stderr, "  -v              Verbose output\n");
+    fprintf(stderr, "  --psl <file>    Drop CTI hosts and domains that are public suffixes (public_suffix_list.dat)\n");
+    fprintf(stderr, "  --warninglist <list.json>\n");
+    fprintf(stderr, "                  Drop CTI values on this MISP warninglist (hostname, string or cidr); repeatable\n");
     fprintf(stderr, "  -h              Show this help\n");
     fprintf(stderr, "\nOne-shot delta fold (an external process calls this per received segment):\n");
     fprintf(stderr, "  --apply-delta <seg>  Fold ONE segment into -o then exit (dedup/snapshot-replace/TTL)\n");
@@ -4344,7 +4378,7 @@ static void print_usage(const char* prog) {
 /* ============================================================================
  * MAIN
  * ============================================================================ */
-int main(int argc, char **argv) {
+static int thrtutil_run(int argc, char **argv) {
     char *thrt_out = NULL;
     int opt;
 
@@ -4515,4 +4549,37 @@ int main(int argc, char **argv) {
     }
 
     return 0;
+}
+
+/* Reads --psl and --warninglist, removes them from argv, then builds. The
+ * lists are loaded once per call and freed before it returns, so enrich can
+ * call this more than once in one process. */
+int main(int argc, char **argv) {
+    char err[1200];
+    int n = 1, rc;
+    thrt_wl_init(&g_wl);
+    g_wl_active = 0;
+    for (int i = 1; i < argc; i++) {
+        int psl = strcmp(argv[i], "--psl") == 0;
+        if (psl || strcmp(argv[i], "--warninglist") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "thrtutil: %s needs a file\n", argv[i]);
+                thrt_wl_free(&g_wl);
+                return 2;
+            }
+            if ((psl ? thrt_wl_load_psl : thrt_wl_load_list)(&g_wl, argv[++i], err, sizeof err) != 0) {
+                fprintf(stderr, "thrtutil: %s\n", err);
+                thrt_wl_free(&g_wl);
+                return 2;
+            }
+            g_wl_active = 1;
+            continue;
+        }
+        argv[n++] = argv[i];
+    }
+    argv[n] = NULL;
+    rc = thrtutil_run(n, argv);
+    thrt_wl_free(&g_wl);
+    g_wl_active = 0;
+    return rc;
 }

@@ -1,0 +1,3 @@
+action,type,indicator,confidence,category,feed,tlp
++,domain,zapto.org,80,c2,wlfeed,green
++,domain,bad.zapto.org,80,c2,wlfeed,green

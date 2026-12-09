@@ -1,0 +1,1 @@
+{"name": "Top sites", "type": "string", "list": ["facebook.com", "bücher.example", 42, "not a host", "198.51.100.7"], "extra": {"nested": [1, {"a": "b"}]}}

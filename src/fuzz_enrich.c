@@ -19,6 +19,9 @@
  *                     The key a lookup builds must be the builder's key
  *                     for the type it guessed. The value is then looked
  *                     up, typed and untyped.
+ *   FUZZ_TARGET=wl    The input is read as a MISP warninglist and as a
+ *                     public suffix list; a few names and addresses are
+ *                     then checked against what loaded.
  *
  * Build: make fuzz (needs a clang with libFuzzer).
  *
@@ -26,13 +29,14 @@
  * Licensed under the Apache License, Version 2.0. See LICENSE.
  */
 #include "enrich_lib.c"
+#include "thrt_wl.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 
 static unsigned char *g_seed;
 static size_t g_seed_len;
-static int g_mode; /* 1 thrt, 2 overlay, 3 prev */
+static int g_mode; /* 1 thrt, 2 overlay, 3 prev, 4 key, 5 wl */
 static char g_tmp[64];
 
 static const char *g_values[] = {"198.51.100.10", "10.1.2.3", "2001:db8::5", "evil.example", "wl.example",
@@ -140,6 +144,7 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
     g_mode = (t && strcmp(t, "ovly") == 0)  ? 2
              : (t && strcmp(t, "prev") == 0) ? 3
              : (t && strcmp(t, "key") == 0)  ? 4
+             : (t && strcmp(t, "wl") == 0)   ? 5
                                              : 1;
     snprintf(g_tmp, sizeof g_tmp, "/tmp/fuzz_enrich.%ld.ovly", (long)getpid());
     if (g_mode != 1) return 0;
@@ -272,8 +277,31 @@ static void fuzz_key(const uint8_t *data, size_t size) {
         (void)enrich_lookup_as(NULL, 0, types[i], v, size, &r);
 }
 
+static void fuzz_wl(const uint8_t *data, size_t size) {
+    static const char *names[] = {"com.cn", "duckdns.org", "a.example", "xn--p1ai", "example"};
+    thrt_wl_t w;
+    char err[1200];
+    parsed_ip_t ip;
+    FILE *f = fopen(g_tmp, "wb");
+    if (f == NULL) return;
+    if (fwrite(data, 1, size, f) != size) {
+        fclose(f);
+        return;
+    }
+    fclose(f);
+    thrt_wl_init(&w);
+    (void)thrt_wl_load_list(&w, g_tmp, err, sizeof err);
+    (void)thrt_wl_load_psl(&w, g_tmp, err, sizeof err);
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) (void)thrt_wl_host(&w, names[i], strlen(names[i]));
+    if (parse_ip_or_cidr("192.0.2.0/24", 1, &ip)) (void)thrt_wl_v4(&w, ip.v4_start, ip.v4_end);
+    if (parse_ip_or_cidr("2001:db8::/48", 1, &ip)) (void)thrt_wl_v6(&w, ip.v6_start, ip.v6_end);
+    thrt_wl_free(&w);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
-    if (g_mode == 4)
+    if (g_mode == 5)
+        fuzz_wl(data, size);
+    else if (g_mode == 4)
         fuzz_key(data, size);
     else if (g_mode == 1)
         fuzz_thrt(data, size);

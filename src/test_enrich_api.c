@@ -542,6 +542,40 @@ static void test_fold_withdraw(void) {
     enrich_close(e);
 }
 
+/* build/api/wl.thrt is built with a public suffix list and three
+ * warninglists, then folds a segment. A listed CTI value is dropped, by the
+ * build and by the fold; a subdomain of it, a URL on it and the tags layer
+ * are kept. */
+static void test_warninglists(void) {
+    enrich_options_t o = {sizeof o, path_of("wl.thrt"), NULL, NULL, 0};
+    enrich_t *e = NULL;
+    enrich_reader_t *r;
+    const enrich_snap_t *s;
+    enrich_result_t res;
+    char err[256];
+    CHECK(enrich_open(&e, &o, err, sizeof err) == ENRICH_OK);
+    if (e == NULL) return;
+    r = enrich_reader_new(e);
+    s = enrich_reader_enter(r);
+    CHECK(lookup(s, 0, "shop.com.cn", &res) == 0);
+    CHECK(lookup(s, 0, "duckdns.org", &res) == 0);
+    CHECK(lookup(s, 0, "other.duckdns.org", &res) == 0);
+    CHECK(lookup(s, 0, "x.evil.duckdns.org", &res) == 1 && res.match_kind == ENRICH_M_PARENT);
+    CHECK(lookup(s, 0, "hopto.org", &res) == 0);
+    CHECK(lookup(s, 0, "c2.hopto.org", &res) == 1);
+    CHECK(lookup(s, 0, "login-facebook.example", &res) == 1);
+    CHECK(lookup(s, 0, "https://facebook.com/phish/login.php", &res) == 1 && res.match_kind == ENRICH_M_EXACT);
+    CHECK(lookup(s, 0, "https://facebook.com/", &res) == 1 && res.type_mask == THRT_TYPE_TAGS && res.confidence == 0);
+    CHECK(lookup(s, 0, "facebook.com", &res) == 1 && res.type_mask == THRT_TYPE_TAGS);
+    CHECK(lookup(s, 0, "192.0.2.53", &res) == 0);
+    CHECK(lookup(s, 0, "198.51.100.99", &res) == 1);
+    CHECK(lookup(s, 0, "2001:db8:53::35", &res) == 0);
+    CHECK(lookup(s, 0, "zapto.org", &res) == 0);
+    CHECK(lookup(s, 0, "bad.zapto.org", &res) == 1);
+    enrich_reader_free(r);
+    enrich_close(e);
+}
+
 static void test_prev_and_partial(void) {
     char prev[800], err[256];
     enrich_options_t o;
@@ -799,6 +833,7 @@ int main(int argc, char **argv) {
     snprintf(g_dir, sizeof g_dir, "%s", argv[1]);
     test_policy();
     test_fold_withdraw();
+    test_warninglists();
     test_prev_and_partial();
     test_bad_files();
     test_reload_under_load();

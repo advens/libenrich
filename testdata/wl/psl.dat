@@ -1,0 +1,14 @@
+// A small public suffix list in the publicsuffix.org format.
+// ===BEGIN ICANN DOMAINS===
+com
+cn
+com.cn
+uk
+co.uk
+*.ck
+!www.ck
+рф
+// ===END ICANN DOMAINS===
+// ===BEGIN PRIVATE DOMAINS===
+duckdns.org
+github.io

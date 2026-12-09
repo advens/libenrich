@@ -10,6 +10,15 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+### Added
+
+- The builder drops a CTI host or domain that is a public suffix, and a
+  CTI host, domain or address on a MISP warninglist. The config names
+  the files in a `warninglists` object (`psl`, `lists`); `thrtutil`
+  takes them as `--psl` and `--warninglist`. A dropped value is counted
+  on the `Warninglisted` line. The tags layer, URLs, emails and digests
+  are not checked.
+
 ## [2.0.1] - 2026-12-09
 
 The C ABI, the SONAME (`libenrich.so.2`) and the on-disk formats are
