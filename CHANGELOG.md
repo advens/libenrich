@@ -10,6 +10,12 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-09
+
+A config without a `warninglists` object builds as 2.0.1 did. The lists
+take effect on the next full build; a fold checks only its segment.
+The C ABI, the SONAME and the on-disk formats are unchanged.
+
 ### Added
 
 - The builder drops a CTI host or domain that is a public suffix, and a
@@ -465,7 +471,8 @@ PATCH: each MISP page is folded and released. The C ABI, the SONAME
 - `enrich` builds a `.thrt` from a JSON config and can fetch GeoIP,
   MISP, and plain files. It does not distribute files to edges.
 
-[Unreleased]: https://github.com/advens/libenrich/compare/2.0.1...HEAD
+[Unreleased]: https://github.com/advens/libenrich/compare/2.1.0...HEAD
+[2.1.0]: https://github.com/advens/libenrich/releases/tag/2.1.0
 [2.0.1]: https://github.com/advens/libenrich/releases/tag/2.0.1
 [2.0.0]: https://github.com/advens/libenrich/releases/tag/2.0.0
 [1.3.1]: https://github.com/advens/libenrich/releases/tag/1.3.1
