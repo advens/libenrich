@@ -6,5 +6,5 @@
 
 const char *enrich_version(void)
 {
-    return "2.0.0";
+    return "2.0.1";
 }

@@ -10,6 +10,12 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-09
+
+The C ABI, the SONAME (`libenrich.so.2`) and the on-disk formats are
+unchanged. A database built by 2.0.0 is read as it is; the next build
+adds the email attributes 2.0.0 dropped.
+
 ### Fixed
 
 - The MISP import reads the attribute types `email`, `email-reply-to`,
@@ -450,7 +456,8 @@ PATCH: each MISP page is folded and released. The C ABI, the SONAME
 - `enrich` builds a `.thrt` from a JSON config and can fetch GeoIP,
   MISP, and plain files. It does not distribute files to edges.
 
-[Unreleased]: https://github.com/advens/libenrich/compare/2.0.0...HEAD
+[Unreleased]: https://github.com/advens/libenrich/compare/2.0.1...HEAD
+[2.0.1]: https://github.com/advens/libenrich/releases/tag/2.0.1
 [2.0.0]: https://github.com/advens/libenrich/releases/tag/2.0.0
 [1.3.1]: https://github.com/advens/libenrich/releases/tag/1.3.1
 [1.3.0]: https://github.com/advens/libenrich/releases/tag/1.3.0
