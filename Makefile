@@ -145,7 +145,8 @@ test-enrichd: $(BUILDDIR)/enrichd $(BUILDDIR)/enrich
 	sh docs/check-enrichd.sh $(BUILDDIR)
 
 test: $(BUILDDIR)/$(SHLIB) $(BUILDDIR)/enrich $(BUILDDIR)/thrtutil $(BUILDDIR)/test_thrt_ipparse \
-		$(BUILDDIR)/test_thrt_key $(BUILDDIR)/test_thrt_key_scalar $(BUILDDIR)/test_prev $(BUILDDIR)/test_enrich_api
+		$(BUILDDIR)/test_thrt_key $(BUILDDIR)/test_thrt_key_scalar $(BUILDDIR)/test_prev $(BUILDDIR)/test_enrich_api \
+		$(BUILDDIR)/test_thrt_wl
 	$(BUILDDIR)/test_thrt_ipparse
 	$(BUILDDIR)/test_thrt_key testdata/keys/corpus.tsv
 	$(BUILDDIR)/test_thrt_key_scalar testdata/keys/corpus.tsv
@@ -156,7 +157,11 @@ test: $(BUILDDIR)/$(SHLIB) $(BUILDDIR)/enrich $(BUILDDIR)/thrtutil $(BUILDDIR)/t
 	$(BUILDDIR)/enrich -c testdata/api/fold.json build >/dev/null
 	$(BUILDDIR)/enrich -c testdata/api/fold.json apply-delta \
 		--segment testdata/api/withdraw.csv --feed-key pub >/dev/null
+	$(BUILDDIR)/enrich -c testdata/api/wl.json build >/dev/null
+	$(BUILDDIR)/enrich -c testdata/api/wl.json apply-delta \
+		--segment testdata/api/wl-delta.csv --feed-key wlfeed >/dev/null
 	$(BUILDDIR)/test_enrich_api $(BUILDDIR)/api
+	$(BUILDDIR)/test_thrt_wl testdata/wl
 	rm -rf $(BUILDDIR)/smoke && mkdir -p $(BUILDDIR)/smoke
 	$(BUILDDIR)/enrich -c testdata/enrich.json build
 	test -s $(BUILDDIR)/smoke/from-cli.thrt
@@ -171,6 +176,9 @@ $(BUILDDIR)/test_thrt_ipparse: $(SRCDIR)/test_thrt_ipparse.c | $(BUILDDIR)
 
 $(BUILDDIR)/test_thrt_key: $(SRCDIR)/test_thrt_key.c $(SRCDIR)/thrt_key.h $(SRCDIR)/thrt_ipparse.h | $(BUILDDIR)
 	$(CC) $(CFLAGS) -Werror -o $@ $(SRCDIR)/test_thrt_key.c
+
+$(BUILDDIR)/test_thrt_wl: $(SRCDIR)/test_thrt_wl.c $(SRCDIR)/thrt_wl.h $(SRCDIR)/thrt_key.h $(SRCDIR)/thrt_ipparse.h | $(BUILDDIR)
+	$(CC) $(CFLAGS) -Werror -o $@ $(SRCDIR)/test_thrt_wl.c
 
 $(BUILDDIR)/test_thrt_key_scalar: $(SRCDIR)/test_thrt_key.c $(SRCDIR)/thrt_key.h $(SRCDIR)/thrt_ipparse.h | $(BUILDDIR)
 	$(CC) $(CFLAGS) -Werror -DTHRT_SCAN_SCALAR -o $@ $(SRCDIR)/test_thrt_key.c
@@ -189,6 +197,7 @@ $(BUILDDIR)/test_enrich_api: $(SRCDIR)/test_enrich_api.c $(SRCDIR)/enrich_lib.c 
 #   FUZZ_TARGET=thrt FUZZ_SEED=api/threat.thrt ./fuzz_enrich -max_len=64 -max_total_time=60 <corpus dir>
 #   FUZZ_TARGET=prev ./fuzz_enrich -max_total_time=60 <corpus dir>
 #   FUZZ_TARGET=key ./fuzz_enrich -max_total_time=60 <corpus dir> ../testdata/fuzz/key
+#   FUZZ_TARGET=wl ./fuzz_enrich -max_total_time=60 <corpus dir> ../testdata/wl
 FUZZ_CC ?= clang
 fuzz: | $(BUILDDIR)
 	$(FUZZ_CC) $(CSTD) $(ARCHFLAGS) -I$(SRCDIR) -O1 -g $(THREADS) \
@@ -217,6 +226,12 @@ sanitize: $(BUILDDIR)/enrich
 	$(BUILDDIR)/enrich -c testdata/api/fold.json build >/dev/null
 	$(BUILDDIR)/enrich -c testdata/api/fold.json apply-delta \
 		--segment testdata/api/withdraw.csv --feed-key pub >/dev/null
+	$(BUILDDIR)/enrich -c testdata/api/wl.json build >/dev/null
+	$(BUILDDIR)/enrich -c testdata/api/wl.json apply-delta \
+		--segment testdata/api/wl-delta.csv --feed-key wlfeed >/dev/null
+	$(CC) $(CSTD) $(WARN) $(ARCHFLAGS) -I$(SRCDIR) $(SAN_FLAGS) -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -o $(BUILDDIR)/test_thrt_wl_asan $(SRCDIR)/test_thrt_wl.c
+	$(BUILDDIR)/test_thrt_wl_asan testdata/wl
 	$(CC) $(CSTD) $(WARN) $(ARCHFLAGS) -I$(SRCDIR) $(SAN_FLAGS) -fsanitize=address,undefined \
 		-fno-sanitize-recover=all $(THREADS) -o $(BUILDDIR)/test_enrich_api_asan \
 		$(SRCDIR)/test_enrich_api.c $(SRCDIR)/enrich_lib.c $(SRCDIR)/enrich_version.c

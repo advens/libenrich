@@ -1,0 +1,21 @@
+{
+  "output": "build/api/wl.thrt",
+  "warninglists": {
+    "psl": "testdata/wl/psl.dat",
+    "lists": ["testdata/wl/dyn.json", "testdata/wl/top.json", "testdata/wl/dns.json"]
+  },
+  "feeds": [
+    {
+      "name": "wlfeed",
+      "type": "csv",
+      "layer": "cti",
+      "path": "testdata/api/wl.csv"
+    },
+    {
+      "name": "partners",
+      "type": "tags",
+      "layer": "tags",
+      "path": "testdata/api/wl.tags"
+    }
+  ]
+}

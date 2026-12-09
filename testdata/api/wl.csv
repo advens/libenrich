@@ -1,0 +1,11 @@
+domain,com.cn,80,malware,wlfeed,green
+domain,DuckDNS.org,80,c2,wlfeed,green
+domain,evil.duckdns.org,80,c2,wlfeed,green
+domain,hopto.org,80,c2,wlfeed,green
+domain,c2.hopto.org,80,c2,wlfeed,green
+hostname,facebook.com,80,phishing,wlfeed,green
+hostname,login-facebook.example,80,phishing,wlfeed,green
+url,https://facebook.com/phish/login.php,80,phishing,wlfeed,green
+ip,192.0.2.53,80,c2,wlfeed,green
+ip,198.51.100.99,80,c2,wlfeed,green
+ip,2001:db8:53::35,80,c2,wlfeed,green
