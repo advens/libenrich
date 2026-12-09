@@ -1,7 +1,7 @@
 /* Local stand-in for MISP /attributes/restSearch. Prints its port, then
  * answers POST pages. No Python: the macOS CI runner does not provide it.
  *
- * usage: sync-misp-standin T0 [withdrawn | fail-page]
+ * usage: sync-misp-standin T0 [withdrawn | fail-page | warninglisted]
  *
  * Every attribute has an event publish time relative to T0, and its
  * attribute timestamp is that publish time. "last" must be [lo, hi]: the
@@ -15,6 +15,8 @@
  * The default is the snapshot. "withdrawn" is the same MISP after
  * 203.0.113.201 was deleted: that row comes back deleted, published an
  * hour before T0. "fail-page" answers 500 from page 2 on.
+ * "warninglisted" serves public suffixes, a host under one, and two
+ * addresses, for the warninglist checks.
  *
  * Copyright 2026 Advens.
  * SPDX-License-Identifier: Apache-2.0
@@ -76,9 +78,28 @@ static const struct row withdrawn_rows[] = {
      "\"category\":\"Network activity\"}"},
 };
 
+static const struct row warninglisted_rows[] = {
+    {DAY,
+     "{\"id\":\"11\",\"type\":\"domain\",\"value\":\"com.cn\","
+     "\"to_ids\":true,\"timestamp\":%llu,\"category\":\"Network activity\"}"},
+    {DAY,
+     "{\"id\":\"12\",\"type\":\"domain\",\"value\":\"duckdns.org\","
+     "\"to_ids\":true,\"timestamp\":%llu,\"category\":\"Network activity\"}"},
+    {DAY,
+     "{\"id\":\"13\",\"type\":\"hostname\",\"value\":\"c2.duckdns.org\","
+     "\"to_ids\":true,\"timestamp\":%llu,\"category\":\"Network activity\"}"},
+    {DAY,
+     "{\"id\":\"14\",\"type\":\"ip-dst\",\"value\":\"203.0.113.201\","
+     "\"to_ids\":true,\"timestamp\":%llu,\"category\":\"Network activity\"}"},
+    {DAY,
+     "{\"id\":\"15\",\"type\":\"ip-dst\",\"value\":\"198.51.100.7\","
+     "\"to_ids\":true,\"timestamp\":%llu,\"category\":\"Network activity\"}"},
+};
+
 static unsigned long long g_t0;
 static int g_fail_page;
 static int g_withdrawn;
+static int g_warninglisted;
 
 static int json_int(const char *body, const char *key, int fallback)
 {
@@ -187,6 +208,9 @@ static void answer(int client)
     if (g_withdrawn) {
         rows = withdrawn_rows;
         count = (int)(sizeof withdrawn_rows / sizeof withdrawn_rows[0]);
+    } else if (g_warninglisted) {
+        rows = warninglisted_rows;
+        count = (int)(sizeof warninglisted_rows / sizeof warninglisted_rows[0]);
     } else {
         rows = full_rows;
         count = (int)(sizeof full_rows / sizeof full_rows[0]);
@@ -247,7 +271,7 @@ int main(int argc, char **argv)
     char *end;
 
     if (argc < 2) {
-        fprintf(stderr, "usage: sync-misp-standin T0 [withdrawn | fail-page]\n");
+        fprintf(stderr, "usage: sync-misp-standin T0 [withdrawn | fail-page | warninglisted]\n");
         return 2;
     }
     errno = 0;
@@ -260,6 +284,8 @@ int main(int argc, char **argv)
         g_fail_page = 2;
     if (argc > 2 && strcmp(argv[2], "withdrawn") == 0)
         g_withdrawn = 1;
+    if (argc > 2 && strcmp(argv[2], "warninglisted") == 0)
+        g_warninglisted = 1;
     setvbuf(stderr, NULL, _IOLBF, 0);
 
     srv = socket(AF_INET, SOCK_STREAM, 0);

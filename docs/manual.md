@@ -230,7 +230,12 @@ does not change `output` and it does not signal rsyslog. With
 `output`. Every page of that pull is folded into one database, and
 the database is written once. The feed is snapshotted once, before
 the first page, so a later page adds to it instead of replacing it.
-Indicators already stored under a different feed stay. Overlay feeds
+Indicators already stored under a different feed stay. When `output`
+is a `.thrt` of an earlier format version, a snapshot (the first pull,
+any `--full` pull, or `--segment` with `--full`) starts from an empty
+database instead: the result holds that feed alone until the next
+`enrich build` writes the others. Any other fold refuses that file.
+Overlay feeds
 are written the same way `build` writes them. A later window is one
 generation of `apply-delta`. On that later window, `deleted` true
 or `to_ids` false removes the indicator. A full pull does not treat
@@ -524,7 +529,9 @@ still adds a value on purpose.
 
 A full build checks every value. A fold checks the values of its
 segment and keeps the entries already in the database, so a value
-added to a list leaves the database at the next full build.
+added to a list leaves the database at the next full build. `enrich
+sync --apply` checks every page it folds against the same files, and
+a list it cannot load stops the pull.
 `thrtutil` takes the same files as `--psl <file>` and
 `--warninglist <list.json>` (repeated).
 

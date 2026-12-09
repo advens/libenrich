@@ -38,6 +38,7 @@ int thrt_fold_begin(const char *out, const char *feed, int snapshot,
 int thrt_fold_page(const char *path);
 int thrt_fold_commit(void);
 void thrt_fold_abort(void);
+int thrt_fold_warninglist(int psl, const char *path);
 
 #define MAX_ARGV 256
 #define MAX_FEEDS 128
@@ -616,6 +617,23 @@ static int add_warninglist_args(char **av, int *ac, int max)
 full:
     fprintf(stderr, "enrich: too many warninglists\n");
     return -1;
+}
+
+/* Loads the config's "warninglists" into the fold thrt_fold_begin started,
+ * so a pull folded in-process drops the same values a build does. */
+static int load_fold_warninglists(void)
+{
+    char *av[MAX_ARGV];
+    int ac = 0;
+    int i;
+
+    if (add_warninglist_args(av, &ac, MAX_ARGV) != 0)
+        return -1;
+    for (i = 0; i + 1 < ac; i += 2) {
+        if (thrt_fold_warninglist(strcmp(av[i], "--psl") == 0, av[i + 1]) != 0)
+            return -1;
+    }
+    return 0;
 }
 
 static int compile_output(struct json_object *cfg)
@@ -1494,6 +1512,10 @@ static int pull_misp(struct json_object *cfg, const char *url, const char *key,
                     if (thrt_fold_begin(work_path, feed, snapshot ? 1 : 0,
                                         snapshot ? 0 : 1, 0, 0) != 0) {
                         fprintf(stderr, "enrich: apply-delta failed\n");
+                        goto fail;
+                    }
+                    if (load_fold_warninglists() != 0) {
+                        fprintf(stderr, "enrich: warninglists failed\n");
                         goto fail;
                     }
                     prepared = 1;
