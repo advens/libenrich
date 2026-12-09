@@ -4121,8 +4121,20 @@ static char g_fold_out[PATH_MAX];
 static char g_fold_feed[THRT_FEED_NAME_MAX];
 static char g_fold_genpath[PATH_MAX + 32];
 static uint64_t g_fold_gen = 0;
+/* Lists loaded by thrt_fold_warninglist belong to the fold. Lists loaded
+ * from argv by main belong to main. */
+static int g_fold_wl_owned = 0;
+
+static void fold_free_warninglists(void) {
+    if (!g_fold_wl_owned)
+        return;
+    thrt_wl_free(&g_wl);
+    g_wl_active = 0;
+    g_fold_wl_owned = 0;
+}
 
 static void fold_close_state(void) {
+    fold_free_warninglists();
     g_ioc_dedup_active = 0;
     ioc_dedup_reset();
     gen_free();
@@ -4135,8 +4147,30 @@ static void fold_close_state(void) {
     g_fold_gen = 0;
 }
 
+/* 1 when path is a .thrt written in an earlier format version. */
+static int thrt_is_older_version(const char *path, uint32_t *version) {
+    thrt_header_t h;
+    ssize_t n;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+    if (fd < 0)
+        return 0;
+    n = read(fd, &h, sizeof h);
+    close(fd);
+    if (n < (ssize_t)(offsetof(thrt_header_t, version) + sizeof h.version))
+        return 0;
+    if (h.magic != THRT_MAGIC || h.version >= THRT_VERSION)
+        return 0;
+    *version = h.version;
+    return 1;
+}
+
 /* 0 and g_fold_active: ready for pages. 0 and not active: stale generation,
- * nothing to write. -1: the fold was not started. */
+ * nothing to write. -1: the fold was not started.
+ *
+ * A snapshot over a database in an earlier format version starts from an
+ * empty database: the snapshot replaces this feed, and the other feeds come
+ * back at the next full build. Any other fold refuses that database. */
 int thrt_fold_begin(const char *out_thrt, const char *feed_key, int snapshot,
                     int misp_delta, uint32_t ttl_days, uint64_t generation);
 int thrt_fold_begin(const char *out_thrt, const char *feed_key,
@@ -4169,8 +4203,17 @@ int thrt_fold_begin(const char *out_thrt, const char *feed_key,
         goto fail;
     snprintf(g_default_source, sizeof g_default_source, "%s", g_fold_feed);
 
-    if (stat(g_fold_out, &sb) == 0)
-        load_existing_thrt(g_fold_out);
+    if (stat(g_fold_out, &sb) == 0) {
+        uint32_t old_version;
+
+        if (is_snapshot && thrt_is_older_version(g_fold_out, &old_version))
+            fprintf(stderr,
+                    "%s %s is .thrt version %u, this library writes %u: the "
+                    "snapshot of '%s' starts an empty database\n",
+                    ICON_WARN, g_fold_out, old_version, THRT_VERSION, g_fold_feed);
+        else
+            load_existing_thrt(g_fold_out);
+    }
 
     gen_load(g_fold_genpath);
     fg = gen_find(g_fold_feed);
@@ -4285,9 +4328,38 @@ int thrt_fold_commit(void) {
 
 void thrt_fold_abort(void);
 void thrt_fold_abort(void) {
-    if (!g_fold_active)
+    if (!g_fold_active) {
+        fold_free_warninglists();
         return;
+    }
     fold_close_state();
+}
+
+/* Loads one public suffix list (psl != 0) or one MISP warninglist for the
+ * fold started by thrt_fold_begin, so a fold driven in-process filters its
+ * pages the way thrtutil --psl and --warninglist do. Commit and abort free
+ * the lists. 0, or -1 with the reason on stderr. */
+int thrt_fold_warninglist(int psl, const char *path);
+int thrt_fold_warninglist(int psl, const char *path) {
+    char err[1200];
+
+    if (path == NULL || path[0] == '\0')
+        return -1;
+    if (!g_fold_wl_owned) {
+        if (g_wl_active) {
+            fprintf(stderr, "%s warninglists are already loaded\n", ICON_WARN);
+            return -1;
+        }
+        thrt_wl_init(&g_wl);
+        g_fold_wl_owned = 1;
+    }
+    if ((psl ? thrt_wl_load_psl : thrt_wl_load_list)(&g_wl, path, err, sizeof err) != 0) {
+        fprintf(stderr, "%s %s\n", ICON_WARN, err);
+        fold_free_warninglists();
+        return -1;
+    }
+    g_wl_active = 1;
+    return 0;
 }
 
 static int apply_delta_segment(const char *seg_path, const char *out_thrt,

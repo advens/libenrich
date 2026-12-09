@@ -10,6 +10,18 @@ The frozen surfaces are the C ABI and the on-disk `.thrt`, `.ovly`, and
 
 ## [Unreleased]
 
+### Fixed
+
+- `enrich sync --apply --full` over a `.thrt` of an earlier format
+  version stopped with "rebuild it", so the first full sync after a
+  format upgrade could not run. A snapshot fold now starts from an empty
+  database in that case and holds that feed alone until the next
+  `enrich build`. A fold that is not a snapshot still refuses the file.
+- `enrich sync --apply` folded MISP pages without the config's
+  `warninglists`, so a sync wrote public suffixes and listed values
+  that a build drops. The pull now loads the same files and a list it
+  cannot load stops it.
+
 ## [2.1.0] - 2026-12-09
 
 A config without a `warninglists` object builds as 2.0.1 did. The lists

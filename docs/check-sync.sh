@@ -10,6 +10,7 @@ tmp=$(mktemp -d)
 srv=0
 srv2=0
 srv3=0
+srv4=0
 cleanup() {
     if [ "$srv" != 0 ]; then
         kill "$srv" 2>/dev/null || true
@@ -22,6 +23,10 @@ cleanup() {
     if [ "$srv3" != 0 ]; then
         kill "$srv3" 2>/dev/null || true
         wait "$srv3" 2>/dev/null || true
+    fi
+    if [ "$srv4" != 0 ]; then
+        kill "$srv4" 2>/dev/null || true
+        wait "$srv4" 2>/dev/null || true
     fi
     rm -rf "$tmp"
 }
@@ -210,6 +215,23 @@ out=$(./build/enrich -c "$tmp/live.json" lookup 203.0.113.203)
 printf '%s\n' "$out" | grep -q CTI
 grep -q "^$((t0 - day))$" "$tmp/live.misp.json.cursor"
 
+# A database in an earlier format version: a fold refuses it, a full pull
+# starts an empty one. The other feed key comes back at the next build.
+printf '\005\000\000\000' | dd of="$tmp/live.thrt" bs=1 seek=4 conv=notrunc 2>/dev/null
+if ./build/enrich -c "$tmp/live.json" sync --segment "$tmp/extra-other.csv" \
+    --feed-key other --apply 2>/dev/null; then
+    echo "a fold must refuse an earlier format version" >&2
+    exit 1
+fi
+./build/enrich -c "$tmp/live.json" sync --apply --full --page-size 1 2>"$tmp/old.err"
+grep -q "version 5" "$tmp/old.err"
+out=$(./build/enrich -c "$tmp/live.json" lookup 203.0.113.201)
+printf '%s\n' "$out" | grep -q CTI
+out=$(./build/enrich -c "$tmp/live.json" lookup 203.0.113.203)
+printf '%s\n' "$out" | grep -q CTI
+out=$(./build/enrich -c "$tmp/live.json" lookup 203.0.113.244)
+printf '%s\n' "$out" | grep -q "NO MATCH"
+
 # The same MISP after 203.0.113.201 was deleted. An incremental pull
 # starts at the cursor and folds the withdrawal.
 "$tmp/misp-standin" "$t0" withdrawn >"$tmp/port3" 2>"$tmp/standin3.err" &
@@ -339,4 +361,53 @@ if find "$tmp" \( -name '*.page.*.misp.json' -o -name '*.pull.*.misp.json' -o -n
     exit 1
 fi
 
+# A full pull drops what the config's warninglists name, as a build does:
+# public suffixes and listed addresses go, a host under a public suffix
+# and an unlisted address stay. A missing list stops the pull.
+"$tmp/misp-standin" "$t0" warninglisted >"$tmp/port4" 2>"$tmp/standin4.err" &
+srv4=$!
+i=0
+while [ ! -s "$tmp/port4" ]; do
+    i=$((i + 1))
+    if [ "$i" -gt 50 ]; then
+        echo "warninglisted stand-in did not start" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+port4=$(cat "$tmp/port4")
+wl="$PWD/testdata/wl"
+write_wl_config() {
+    cat >"$tmp/wl.json" <<EOF
+{
+  "output": "$tmp/wl.thrt",
+  "warninglists": {"psl": "$wl/psl.dat", "lists": ["$1"]},
+  "feeds": [{
+    "name": "wl-misp",
+    "type": "misp",
+    "url": "http://127.0.0.1:$port4",
+    "key": "test-key",
+    "since": "7d",
+    "dest": "$tmp/wl.misp.json"
+  }]
+}
+EOF
+    chmod 600 "$tmp/wl.json"
+}
+write_wl_config "$tmp/missing.json"
+if ./build/enrich -c "$tmp/wl.json" sync --apply --full 2>/dev/null; then
+    echo "a missing warninglist must stop the pull" >&2
+    exit 1
+fi
+test ! -e "$tmp/wl.thrt"
+write_wl_config "$wl/dns.json"
+./build/enrich -c "$tmp/wl.json" sync --apply --full
+for v in com.cn duckdns.org 203.0.113.201; do
+    out=$(./build/enrich -c "$tmp/wl.json" lookup "$v")
+    printf '%s\n' "$out" | grep -q "NO MATCH"
+done
+for v in c2.duckdns.org 198.51.100.7; do
+    out=$(./build/enrich -c "$tmp/wl.json" lookup "$v")
+    printf '%s\n' "$out" | grep -q CTI
+done
 echo "sync ok"
