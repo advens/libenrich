@@ -806,6 +806,9 @@ at once and gives the same answers as `enrich_lookup()` one by one. It
 works through them 64 at a time in stages (bloom bits, then hash
 slots, then strings and metadata rows) so the memory reads of the
 string values overlap; a batch of a few values gains little.
+`enrich_lookup_batch_as()` does the same with a type per value, as
+`enrich_lookup_as()` takes it; a NULL type array reads every value by
+its shape.
 `enrich_event_fold()` sums the
 fields of one event. `enrich_prevalence()` reads a `.prev`.
 

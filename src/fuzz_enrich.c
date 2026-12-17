@@ -62,6 +62,21 @@ static void probe_thrt(thrt_db_t *d) {
             fprintf(stderr, "fuzz_enrich: batch differs from one by one for %s\n", g_values[i]);
             abort();
         }
+    {
+        static const uint8_t kinds[] = {ENRICH_TYPE_URL, ENRICH_TYPE_HOST, ENRICH_TYPE_IP, ENRICH_TYPE_EMAIL,
+                                        ENRICH_TYPE_DOMAIN, ENRICH_TYPE_DIGEST, ENRICH_TYPE_OTHER, 0};
+        uint8_t types[N];
+        for (size_t i = 0; i < N; i++) {
+            types[i] = kinds[i % (sizeof kinds / sizeof kinds[0])];
+            rc[i] = enrich_lookup_as(&s, ENRICH_OPT_SKIP_PRIVATE, types[i], v[i].value, v[i].len, &r[i]);
+        }
+        (void)enrich_lookup_batch_as(&s, ENRICH_OPT_SKIP_PRIVATE, v, types, N, rb, st);
+        for (size_t i = 0; i < N; i++)
+            if (st[i] != rc[i] || memcmp(&r[i], &rb[i], sizeof r[i]) != 0) {
+                fprintf(stderr, "fuzz_enrich: typed batch differs from one by one for %s\n", g_values[i]);
+                abort();
+            }
+    }
     for (unsigned i = 0; i < 64; i++) (void)enrich_feed_name(&s, i);
 }
 

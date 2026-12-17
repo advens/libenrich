@@ -247,6 +247,13 @@ typedef struct {
 size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enrich_value_t *v, size_t n,
                            enrich_result_t *out, int *status);
 
+/* enrich_lookup_batch() with each value read as types[i], an
+ * ENRICH_TYPE_*, as enrich_lookup_as() reads it. A NULL types reads every
+ * value as ENRICH_TYPE_AUTO. A value with any other type gets
+ * ENRICH_EINVAL in status[i] and a zeroed result. */
+size_t enrich_lookup_batch_as(const enrich_snap_t *s, uint32_t opt_flags, const enrich_value_t *v,
+                              const uint8_t *types, size_t n, enrich_result_t *out, int *status);
+
 /* Event-level summary over several lookups, as a log enricher folds the
  * fields of one message. Start from a zeroed struct. */
 typedef struct {
