@@ -1106,8 +1106,7 @@ int enrich_lookup(const enrich_snap_t *s, uint32_t opt_flags, const char *value,
     return lookup_typed(s, opt_flags, 0, value, len, out);
 }
 
-int enrich_lookup_as(const enrich_snap_t *s, uint32_t opt_flags, int type, const char *value, size_t len,
-                     enrich_result_t *out) {
+static inline int known_type(int type) {
     switch (type) {
     case 0:
     case ENRICH_TYPE_IP:
@@ -1117,22 +1116,29 @@ int enrich_lookup_as(const enrich_snap_t *s, uint32_t opt_flags, int type, const
     case ENRICH_TYPE_DIGEST:
     case ENRICH_TYPE_EMAIL:
     case ENRICH_TYPE_OTHER:
-        return lookup_typed(s, opt_flags, type, value, len, out);
+        return 1;
     default:
-        if (out) memset(out, 0, sizeof *out);
-        return ENRICH_EINVAL;
+        return 0;
     }
+}
+
+int enrich_lookup_as(const enrich_snap_t *s, uint32_t opt_flags, int type, const char *value, size_t len,
+                     enrich_result_t *out) {
+    if (known_type(type)) return lookup_typed(s, opt_flags, type, value, len, out);
+    if (out) memset(out, 0, sizeof *out);
+    return ENRICH_EINVAL;
 }
 
 /* resolve() for a batch value. The batch keeps only hashes, so a value
  * with a key has it built again in scratch (KEY_CAP bytes). */
-static int resolve_batch(const enrich_snap_t *s, uint32_t opt_flags, const enrich_value_t *v, const query_t *q,
-                         char *scratch, enrich_result_t *out) {
+static int resolve_batch(const enrich_snap_t *s, uint32_t opt_flags, const enrich_value_t *v, int type,
+                         const query_t *q, char *scratch, enrich_result_t *out) {
     query_t again;
     size_t klen = 0;
-    if (q->ktype == THRT_KEY_IP || q->ktype == 0) return resolve(s, opt_flags, v->value, v->len, 0, q, NULL, 0, out);
-    classify(v->value, v->len, 0, &again, scratch, KEY_CAP, &klen);
-    return resolve(s, opt_flags, v->value, v->len, 0, &again, scratch, klen, out);
+    if (q->ktype == THRT_KEY_IP || q->ktype == 0)
+        return resolve(s, opt_flags, v->value, v->len, type, q, NULL, 0, out);
+    classify(v->value, v->len, type, &again, scratch, KEY_CAP, &klen);
+    return resolve(s, opt_flags, v->value, v->len, type, &again, scratch, klen, out);
 }
 
 /* A string lookup is a chain of dependent reads: the bloom bits, the
@@ -1183,8 +1189,11 @@ static void batch_prefetch(const thrt_db_t *d, const enrich_value_t *v, const qu
     }
 }
 
-size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enrich_value_t *v, size_t n,
-                           enrich_result_t *out, int *status) {
+/* Both batch entry points inline this, so the untyped one keeps no type
+ * test: types is a constant NULL there. */
+static inline __attribute__((always_inline)) size_t batch_lookup(const enrich_snap_t *s, uint32_t opt_flags,
+                                                                 const enrich_value_t *v, const uint8_t *types,
+                                                                 size_t n, enrich_result_t *out, int *status) {
     query_t q[BATCH_CHUNK];
     int qrc[BATCH_CHUNK];
     char kscratch[KEY_CAP];
@@ -1196,7 +1205,13 @@ size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enr
         size_t m = n - base < BATCH_CHUNK ? n - base : BATCH_CHUNK;
         for (size_t i = 0; i < m; i++) {
             size_t klen;
-            qrc[i] = classify(v[base + i].value, v[base + i].len, 0, &q[i], kscratch, KEY_CAP, &klen);
+            int type = types ? types[base + i] : 0;
+            if (!known_type(type)) {
+                qrc[i] = ENRICH_EINVAL;
+                q[i].has_hash = 0;
+                continue;
+            }
+            qrc[i] = classify(v[base + i].value, v[base + i].len, type, &q[i], kscratch, KEY_CAP, &klen);
             if (d == NULL || !batch_string(&q[i], qrc[i])) continue;
             if (d->bloom != NULL)
                 PREFETCH(&d->bloom[((uint32_t)q[i].hash & d->bloom_mask) >> 3]);
@@ -1207,7 +1222,8 @@ size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enr
         for (size_t i = 0; i < m; i++) {
             int rc = qrc[i];
             if (rc == ENRICH_OK)
-                rc = resolve_batch(s, opt_flags, &v[base + i], &q[i], kscratch, &out[base + i]);
+                rc = resolve_batch(s, opt_flags, &v[base + i], types ? types[base + i] : 0, &q[i], kscratch,
+                                   &out[base + i]);
             else
                 memset(&out[base + i], 0, sizeof out[base + i]);
             if (status) status[base + i] = rc;
@@ -1215,6 +1231,16 @@ size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enr
         }
     }
     return hits;
+}
+
+size_t enrich_lookup_batch(const enrich_snap_t *s, uint32_t opt_flags, const enrich_value_t *v, size_t n,
+                           enrich_result_t *out, int *status) {
+    return batch_lookup(s, opt_flags, v, NULL, n, out, status);
+}
+
+size_t enrich_lookup_batch_as(const enrich_snap_t *s, uint32_t opt_flags, const enrich_value_t *v,
+                              const uint8_t *types, size_t n, enrich_result_t *out, int *status) {
+    return batch_lookup(s, opt_flags, v, types, n, out, status);
 }
 
 void enrich_event_fold(enrich_event_t *ev, const enrich_result_t *r) {

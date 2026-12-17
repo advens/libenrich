@@ -498,6 +498,44 @@ static void test_policy(void) {
         CHECK(hits == want && hits > 60);
     }
 
+    /* A typed batch gives the answers of enrich_lookup_as() one by one,
+     * across chunks, and refuses an unknown type for its value only. */
+    {
+        static const char *vals[] = {"evil.example", "http://sub.evil.example/x", "198.51.100.10",
+                                     "evil.example", "phish@evil.example",        "a.b.evil.example",
+                                     "nothing.example"};
+        static const uint8_t vt[] = {ENRICH_TYPE_URL,  ENRICH_TYPE_URL,   ENRICH_TYPE_IP, ENRICH_TYPE_IP,
+                                     ENRICH_TYPE_EMAIL, ENRICH_TYPE_HOST, 'q'};
+        enum { K = sizeof vals / sizeof vals[0], N = 150 };
+        enrich_value_t v[N];
+        uint8_t types[N];
+        enrich_result_t out[N];
+        int st[N];
+        size_t hits, want = 0;
+        int same = 1;
+        for (int i = 0; i < N; i++) {
+            v[i] = (enrich_value_t){vals[i % K], strlen(vals[i % K])};
+            types[i] = vt[i % K];
+        }
+        hits = enrich_lookup_batch_as(s, ENRICH_OPT_SKIP_PRIVATE, v, types, N, out, st);
+        for (int i = 0; i < N; i++) {
+            int one = enrich_lookup_as(s, ENRICH_OPT_SKIP_PRIVATE, types[i], v[i].value, v[i].len, &res2);
+            if (one == 1) want++;
+            if (one != st[i] || memcmp(&res2, &out[i], sizeof res2) != 0) {
+                fprintf(stderr, "typed batch differs at %d: %d, one by one %d\n", i, st[i], one);
+                same = 0;
+            }
+        }
+        CHECK(same);
+        CHECK(hits == want && hits > 60);
+        CHECK(st[3] == 0 && out[3].key_type == 0);
+        CHECK(st[6] == ENRICH_EINVAL && out[6].flags == 0);
+        CHECK(out[0].match_kind == (ENRICH_M_DOMAIN | ENRICH_M_VIA_URL));
+        /* NULL types reads every value as ENRICH_TYPE_AUTO. */
+        hits = enrich_lookup_batch_as(s, ENRICH_OPT_SKIP_PRIVATE, v, NULL, K, out, st);
+        CHECK(st[0] == 1 && out[0].match_kind == ENRICH_M_DOMAIN && st[3] == 1);
+    }
+
     /* Event fold. */
     memset(&ev, 0, sizeof ev);
     lookup(s, 0, "198.51.100.10", &res);
